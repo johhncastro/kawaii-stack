@@ -82,6 +82,39 @@ async function shutdown(reason) {
   process.exit(0);
 }
 
+// The boot task runs the daemon under a Scheduled-Task logon whose token is owned
+// by BUILTIN\Administrators, so the pipe's default ACL admits only SYSTEM and
+// elevated clients: `stack` in a plain terminal reports "daemon is not running".
+// NPFS keeps ONE security descriptor per pipe name (shared by every instance,
+// libuv keeps instances open for the daemon's lifetime), so granting our own
+// user on any open instance fixes every future connection. Node has no API for
+// pipe ACLs, so a short PowerShell does it. Harmless when hand-started.
+function grantPipeToOwnUser() {
+  const pipeName = PIPE_PATH.replace(/^\\\\\.\\pipe\\/, '');
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    '$r = [System.IO.Pipes.PipeAccessRights]::ReadWrite -bor [System.IO.Pipes.PipeAccessRights]::ChangePermissions -bor [System.IO.Pipes.PipeAccessRights]::ReadPermissions',
+    `$p = New-Object System.IO.Pipes.NamedPipeClientStream('.', '${pipeName}', $r, [System.IO.Pipes.PipeOptions]::None, [System.Security.Principal.TokenImpersonationLevel]::None, [System.IO.HandleInheritability]::None)`,
+    '$p.Connect(5000)',
+    '$me = [System.Security.Principal.WindowsIdentity]::GetCurrent()',
+    '$s = $p.GetAccessControl()',
+    "$s.AddAccessRule((New-Object System.IO.Pipes.PipeAccessRule($me.User, [System.IO.Pipes.PipeAccessRights]::FullControl, 'Allow')))",
+    '$p.SetAccessControl($s)',
+    '$p.Dispose()',
+    'Write-Output $me.Name',
+  ].join('; ');
+  return new Promise(resolve => {
+    execFile('powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
+      { windowsHide: true, timeout: 20000 },
+      (err, stdout, stderr) => {
+        if (err) say('pipe ACL: could not grant own user (plain-terminal `stack` may need admin): ' + (stderr || err.message).trim());
+        else say('pipe ACL: granted ' + stdout.trim());
+        resolve();
+      });
+  });
+}
+
 const server = net.createServer();
 server.on('error', e => {
   if (e.code === 'EADDRINUSE') {
@@ -95,6 +128,7 @@ server.listen(PIPE_PATH, () => {
   say(`kawaii-stack daemon started (pid ${process.pid}, config ${configPath})`);
   try { fs.writeFileSync(path.join(runDir, 'daemon.pid'), String(process.pid)); } catch { /* informational */ }
   attach(server, supervisor, { onShutdown: () => shutdown('shutdown-all via IPC') });
+  grantPipeToOwnUser();                       // async, best effort; IPC works for admins meanwhile
   sweepOrphans()
     .catch(e => say('orphan sweep error: ' + e.message))
     .then(() => supervisor.startAll())

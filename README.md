@@ -2,7 +2,7 @@
 
 Supervisor daemon + live TUI dashboard for everything this box hosts:
 the Cloudflare tunnel(s), kawaii (Next.js standalone, :3000), popbot
-(Discord bot), popular.fyi (:3005), quatic-live (:3001), kat-port (:3006).
+(Discord bot), popular.fyi (:3005), kat-port (:3006).
 
 Replaces the old routine of hand-starting each one in its own PowerShell
 window after every reboot (`Desktop\txt\kawaiiscan-setup.txt`).
@@ -19,7 +19,7 @@ window after every reboot (`Desktop\txt\kawaiiscan-setup.txt`).
 |---|---|
 | `stack` | live dashboard (TUI). **Quitting it never stops the services.** |
 | `stack status` | one-shot status table |
-| `stack start\|stop\|restart <svc>` | control one service (ids: `cf-kawaiiscan`, `cf-quaticlive`, `kawaii`, `popbot`, `popular-fyi`, `quatic-live`, `kat-port`) |
+| `stack start\|stop\|restart <svc>` | control one service (ids: `cf-kawaiiscan`, `kawaii`, `popbot`, `popular-fyi`, `kat-port`) |
 | `stack build <svc>` | force rebuild kawaii or popbot (restarts it if running) |
 | `stack logs <svc> [-f]` | last 200 log lines, `-f` to follow |
 | `stack shutdown` | stop ALL services and exit the daemon (the clean way) |
@@ -50,6 +50,9 @@ too short or narrower than ~75 columns.
   last build). A failed build never touches the running old build.
 - The TUI talks to the daemon over the named pipe `\\.\pipe\kawaii-stack`;
   the pipe doubles as the single-instance lock.
+  The boot task's logon gives the pipe an admins-only default ACL, so the daemon
+  grants its own user on it at startup (via a short PowerShell) — without that,
+  `stack` from a normal, non-admin terminal would report the daemon as not running.
 - The scheduled task **KawaiiStack** starts the daemon at boot.
 
 ## Rules learned the hard way
@@ -61,8 +64,6 @@ too short or narrower than ~75 columns.
   services with it. Use `stack shutdown`.
 - The old `Cloudflared` Windows service is disabled on purpose (it had no
   config and would double-connect the tunnel). The daemon owns cloudflared.
-- `cf-quaticlive` (smp.quatic.live → Minecraft :25565) is disabled by
-  default; start it from the dashboard when the Minecraft server is up.
 
 ## Configuration
 

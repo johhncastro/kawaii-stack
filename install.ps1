@@ -79,7 +79,7 @@ if ($true) {
   Get-Process cloudflared -ErrorAction SilentlyContinue | ForEach-Object {
     $found += [pscustomobject]@{ What = 'cloudflared (tunnel)'; ProcId = $_.Id }
   }
-  foreach ($port in 3000, 3001, 3005, 3006) {
+  foreach ($port in 3000, 3005, 3006) {
     Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue |
       Select-Object -First 1 | ForEach-Object {
         $found += [pscustomobject]@{ What = "web app on port $port"; ProcId = $_.OwningProcess }
