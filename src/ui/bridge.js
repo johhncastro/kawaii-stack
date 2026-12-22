@@ -118,7 +118,7 @@ export class Bridge extends EventEmitter {
 
     this.watched.delete(id); // this action replaces the one being watched
     this.pending.add(id);
-    this.actions.set(id, { n: ++this.lastN, id, action, phase: 'working', message: '' });
+    this.actions.set(id, { n: ++this.lastN, id, action, at: Date.now(), phase: 'working', message: '' });
     this.client.request(check.cmd, { svc: id }, ACTION_TIMEOUT_MS, reply => {
       this.pending.delete(id);
       const verdict = judgeReply(action, reply, !!status.pid);

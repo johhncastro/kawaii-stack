@@ -53,6 +53,13 @@ function fmtUptime(since) {
   return `${s}s`;
 }
 
+// In this machine's time zone.
+function dayOf(date) {
+  const parts = [date.getFullYear(), date.getMonth() + 1, date.getDate()];
+  return parts.map(part => String(part).padStart(2, '0')).join('-');
+}
+const clockOf = date => date.toTimeString().slice(0, 8);
+
 function catColor(view, color) {
   if (view.tone === 'bad') return FAILED;
   return view.label === 'crashed, retrying' ? RETRYING : color;
@@ -165,13 +172,20 @@ function makePrompt(handlers) {
   };
 }
 
+// Such as "Restart at 14:02". It can be from a while ago.
+function askedOf({ action, at }) {
+  const time = new Date(at);
+  const day = dayOf(time) === dayOf(new Date()) ? '' : ` on ${dayOf(time)}`;
+  return `${VERBS[action]}${day} at ${clockOf(time).slice(0, 5)}`;
+}
+
 // Why an action was refused, and why the latest one did not work. Either can be
 // null. They can be about different actions, so neither hides the other.
 function messagesOf(action, ui, id) {
   const refused = ui.refused.has(id) ? { text: ui.refused.get(id), tone: 'bad' } : null;
   const tone = { failed: 'bad', unknown: 'warn' }[action?.phase];
   if (!tone || ui.dismissed.has(action.n)) return [refused, null];
-  return [refused, { text: action.message, tone, n: action.n }];
+  return [refused, { text: `${askedOf(action)}. ${action.message}`, tone, n: action.n }];
 }
 
 function makeMessages(id, handlers) {
@@ -378,7 +392,7 @@ function makeMain(handlers) {
     const { tunnel } = groups;
 
     const { healthy, total, tone, text } = problem ? { tone: 'warn', text: problem.text } : state.summary;
-    el.className = problem ? 'unknown' : '';
+    el.className = problem ? 'unknown' : tunnel?.down ? 'down' : '';
     top.className = `top ${tone}`;
     setText(headline, problem ? 'status unknown' : `${healthy} of ${total} healthy`);
     setText(summaryText, text);
@@ -399,7 +413,7 @@ function makeMain(handlers) {
     groups.sites.forEach((view, i) => {
       const { el: row } = sites.get(view.id);
       row.classList.toggle('cut', view.label === 'failed');
-      row.classList.toggle('dimmed', !!tunnel && asking?.id === tunnel.id);
+      row.classList.toggle('dimmed', !!tunnel && !tunnel.down && asking?.id === tunnel.id);
       row.style.setProperty('--c', colorAt(i));
       row.style.setProperty('--d', colorAt(i + 1));
     });
@@ -415,12 +429,12 @@ function makeMain(handlers) {
 
 // ---- service page -----------------------------------------------------
 
-// A log line from the daemon starts with its time.
+// A log line from the daemon starts with its time. Gives that and the rest.
 function splitLine(line) {
   const iso = /^\[(\d{4}-\d\d-\d\dT[\d:.]+Z)\] /.exec(line)?.[1];
   const time = new Date(iso);
-  if (Number.isNaN(time.getTime())) return ['', line];
-  return [time.toTimeString().slice(0, 8), line.slice(iso.length + 3)];
+  if (Number.isNaN(time.getTime())) return [null, line];
+  return [time, line.slice(iso.length + 3)];
 }
 
 function makeLog() {
@@ -439,6 +453,7 @@ function makeLog() {
   let scheduled = false;
   let following = true;
   let stale = false;
+  let today = dayOf(new Date());
 
   const toEnd = () => { area.scrollTop = area.scrollHeight; };
   const focus = () => area.focus({ preventScroll: true });
@@ -454,6 +469,35 @@ function makeLog() {
     showStatus();
   });
   new ResizeObserver(() => { if (following) toEnd(); }).observe(area);
+
+  // The date is shown when it is not today's. The title has it always.
+  function makeLine(line) {
+    const [time, text] = splitLine(line);
+    const cell = make('span', '');
+    const el = make('div', '', cell, make('span', '', text));
+    if (time) {
+      cell.title = `${dayOf(time)} ${clockOf(time)}`;
+      showTime(el);
+    }
+    return el;
+  }
+
+  function showTime(el) {
+    const cell = el.firstChild;
+    const [day, clock] = cell.title.split(' ');
+    const isOld = !!day && day !== today;
+    el.className = isOld ? 'old' : '';
+    setText(cell, isOld ? cell.title : clock ?? '');
+  }
+
+  // For a page that is still open after midnight.
+  function checkDay() {
+    const day = dayOf(new Date());
+    if (day === today) return;
+    today = day;
+    for (const el of area.children) showTime(el);
+    if (following) toEnd();
+  }
 
   // A busy log can have many lines per frame. They are added together.
   function schedule() {
@@ -471,10 +515,8 @@ function makeLog() {
       showStatus();
     }
     startOver = false;
-    area.append(...waiting.map(line => {
-      const [time, text] = splitLine(line);
-      return make('div', '', make('span', '', time), make('span', '', text));
-    }));
+    checkDay();
+    area.append(...waiting.map(makeLine));
     waiting = [];
     while (area.childElementCount > LOG_LINES_MAX) area.firstChild.remove();
     if (following) toEnd();
@@ -496,6 +538,7 @@ function makeLog() {
     update(isStale) {
       stale = isStale;
       showStatus();
+      checkDay();
     },
   };
 }

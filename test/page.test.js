@@ -129,6 +129,10 @@ function fakeLog(bridge) {
   return log;
 }
 
+const twoDigits = n => String(n).padStart(2, '0');
+const dayOf = date => [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(twoDigits).join('-');
+const clockOf = date => date.toTimeString().slice(0, 8);
+
 const textOf = (page, selector) => page.eval(`document.querySelector(${JSON.stringify(selector)}).textContent`);
 const idsIn = (page, selector) => page.eval(`[...document.querySelectorAll('${selector} .row')].map(row => row.dataset.id)`);
 
@@ -237,7 +241,7 @@ browserTest('row buttons per state', async t => {
     assert.deepEqual(await buttons(id), expected, id);
   }
   // While an action is on its way, nothing else can be asked of that service.
-  bridge.actions.set('fine', { n: 1, id: 'fine', action: 'restart', phase: 'working', message: '' });
+  bridge.actions.set('fine', { n: 1, id: 'fine', action: 'restart', at: Date.now(), phase: 'working', message: '' });
   await waitFor(() => inRow('fine', 'row.querySelector(".acts button").disabled'));
   assert.deepEqual(await buttons('fine'), ['Restart (off)', 'Logs']);
 });
@@ -376,6 +380,63 @@ browserTest('while the tunnel prompt is open its sites have class "dimmed"', asy
   assert.deepEqual(await dimmed(), []);
 });
 
+browserTest('without a running tunnel the pipe and the sites are grey, and the header says that they are offline', async t => {
+  const { page, bridge, label, inRow, buttons } = await open(t, [tunnel(crashed), site('a', 4101), site('b', 4102), svc('robot')]);
+  const GREY = 'rgb(86, 66, 122)';
+  const GREY_FUR = 'rgb(141, 120, 173)';
+  const PINK = 'rgb(255, 175, 215)';
+  const look = () => page.eval(`{
+    const style = (selector, pseudo) => getComputedStyle(document.querySelector(selector), pseudo);
+    const row = id => \`.row[data-id=\${id}]\`;
+    ({
+      tunnel: style('.tunnel .line').backgroundImage === 'none' ? style('.tunnel .line').backgroundColor : 'gradient',
+      pipe: ['.tunnel .below', row('a')].map(selector => style(selector, '::before')).concat(style(row('b') + ' .line', '::before'))
+        .map(({ backgroundImage, backgroundColor }) => (backgroundImage === 'none' ? backgroundColor : 'gradient')),
+      branch: style(row('a') + ' .line', '::after').backgroundColor,
+      fur: ['a', 'robot'].map(id => style(row(id) + ' .fur').fill),
+      faded: ['a', 'robot'].map(id => style(row(id) + ' .state').opacity),
+      acts: style(row('a') + ' .acts').opacity,
+    });
+  }`);
+  const grey = {
+    tunnel: GREY, pipe: [GREY, GREY, GREY], branch: GREY, fur: [GREY_FUR, 'rgb(196, 155, 255)'], faded: ['0.5', '1'], acts: '1',
+  };
+  await label('cf-main', 'failed');
+  for (const id of ['a', 'b', 'robot']) await label(id, 'healthy'); // they do answer on this machine
+  assert.equal(await textOf(page, '.top p'), 'Tunnel failed, so all public sites are offline.');
+  // Every text on the grey bar is light.
+  assert.deepEqual(await inRow('cf-main', '[".name", ".id", ".notes .bad", ".state"].map(name => getComputedStyle(row.querySelector(name)).color)'),
+    Array(4).fill('rgb(255, 241, 250)'));
+  const fur = (await look()).fur[1];
+  assert.deepEqual(await look(), { ...grey, fur: [GREY_FUR, fur] });
+  assert.notEqual(fur, GREY_FUR);
+  assert.deepEqual(await buttons('a'), ['Restart', 'Logs']);
+
+  // Any other state, as the daemon would send it.
+  const send = status => {
+    bridge.client.removeAllListeners('snapshot');
+    bridge.client.on('snapshot', () => { bridge.snapshotAt = performance.now(); });
+    bridge.statuses.set('cf-main', { ...bridge.statuses.get('cf-main'), ...status });
+    bridge.emit('state', bridge.current());
+  };
+  send({ state: 'healthy', pid: 1, note: '' });
+  await label('cf-main', 'healthy');
+  assert.equal(await textOf(page, '.top p'), 'The daemon is online.');
+  assert.deepEqual(await look(), {
+    tunnel: 'gradient', pipe: [PINK, 'gradient', 'rgb(244, 155, 240)'], branch: PINK, fur: [PINK, fur], faded: ['1', '1'], acts: '1',
+  });
+  send({ state: 'stopped', pid: null });
+  await label('cf-main', 'stopped');
+  assert.equal(await textOf(page, '.top p'), 'Tunnel is stopped, so all public sites are offline.');
+  assert.deepEqual(await look(), { ...grey, fur: [GREY_FUR, fur] });
+  // The daemon does not know whether this one works.
+  send({ state: 'external' });
+  await label('cf-main', 'external');
+  assert.equal((await look()).tunnel, 'gradient');
+  assert.equal(await textOf(page, '.top p'), 'Tunnel is external.');
+  assert.equal(await inRow('a', 'row.querySelector(".state").textContent'), 'healthy');
+});
+
 browserTest('Start on a stopped service does not ask', async t => {
   const { page, acts, label, click } = await open(t, [svc('off', { enabled: false })]);
   await label('off', 'disabled');
@@ -391,7 +452,7 @@ browserTest('failed action message stays on the row until dismissed', async t =>
   assert.equal(await message('broken'), null);
   await click('broken', 'Start');
   const text = await waitFor(() => message('broken'));
-  assert.equal(text, 'Did not come up: failed');
+  assert.match(text, /^Start at \d\d:\d\d\. Did not come up: failed$/);
   assert.equal(await textOf(page, '[role=status]'), 'broken: Did not come up: failed');
   await nextUpdate();
   assert.equal(await message('broken'), text);
@@ -401,7 +462,23 @@ browserTest('failed action message stays on the row until dismissed', async t =>
   await nextUpdate();
   assert.equal(await message('broken'), null);
   await click('broken', 'Start'); // a new failure still shows
-  assert.equal(await waitFor(() => message('broken')), text);
+  assert.match(await waitFor(() => message('broken')), /Did not come up: failed$/);
+});
+
+browserTest('a message says which action it is about and when that was', async t => {
+  const { bridge, label, message } = await open(t, [svc('a')]);
+  await label('a', 'healthy');
+  const now = new Date();
+  const earlier = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 3, 9, 5);
+  let n = 0;
+  for (const [action, at, expected] of [
+    ['restart', now, `Restart at ${clockOf(now).slice(0, 5)}. The reason`],
+    ['build', earlier, `Build on ${dayOf(earlier)} at 09:05. The reason`],
+  ]) {
+    bridge.actions.set('a', { n: ++n, id: 'a', action, at: at.getTime(), phase: 'failed', message: 'The reason' });
+    bridge.emit('state', bridge.current());
+    await waitFor(async () => await message('a') === expected);
+  }
 });
 
 browserTest('an action the server refuses says why on the row until dismissed', async t => {
@@ -418,8 +495,10 @@ browserTest('an action the server refuses says why on the row until dismissed', 
 browserTest('a refusal does not hide a later failure, and each is dismissed by itself', async t => {
   const { bridge, label, click, message, messages, nextUpdate } = await open(t, [svc('a')]);
   await label('a', 'healthy');
+  const at = Date.now();
+  const FAILED = `Build at ${clockOf(new Date(at)).slice(0, 5)}. The build failed`;
   const act = (n, phase, text = '') => {
-    bridge.actions.set('a', { n, id: 'a', action: 'build', phase, message: text });
+    bridge.actions.set('a', { n, id: 'a', action: 'build', at, phase, message: text });
     bridge.emit('state', bridge.current());
   };
   await click('a', 'Restart');
@@ -429,12 +508,12 @@ browserTest('a refusal does not hide a later failure, and each is dismissed by i
   await waitFor(() => message('a'));
   act(1, 'working'); // from another window
   act(1, 'failed', 'The build failed');
-  await waitFor(async () => (await messages('a')).includes('The build failed'));
-  assert.deepEqual(await messages('a'), [REFUSED, 'The build failed']);
+  await waitFor(async () => (await messages('a')).includes(FAILED));
+  assert.deepEqual(await messages('a'), [REFUSED, FAILED]);
   await click('a', 'Dismiss');
-  assert.deepEqual(await messages('a'), ['The build failed']);
+  assert.deepEqual(await messages('a'), [FAILED]);
   await nextUpdate();
-  assert.deepEqual(await messages('a'), ['The build failed']);
+  assert.deepEqual(await messages('a'), [FAILED]);
   await click('a', 'Dismiss');
   assert.deepEqual(await messages('a'), []);
 });
@@ -719,13 +798,49 @@ browserTest('only a time from the daemon goes to the first column', async t => {
   const log = fakeLog(bridge);
   await click('a', 'Logs');
   await waitFor(() => log.reset);
-  log.reset(['[2026-12-22T10:20:30.456Z] [build] ok', 'no time', '[build] text', '[2026-99-99T10:20:30.456Z] odd', '']);
+  const now = new Date();
+  log.reset([`[${now.toISOString()}] [build] ok`, 'no time', '[build] text', '[2026-99-99T10:20:30.456Z] odd', '']);
   const service = servicePage(page);
   await waitFor(async () => (await service.lines()).length === 5);
   assert.deepEqual(await service.lines(), [
-    [new Date('2026-12-22T10:20:30.456Z').toTimeString().slice(0, 8), '[build] ok'],
+    [clockOf(now), '[build] ok'],
     ['', 'no time'], ['', '[build] text'], ['', '[2026-99-99T10:20:30.456Z] odd'], ['', ''],
   ]);
+});
+
+browserTest('a log line that is not from today shows its date too, also after midnight', async t => {
+  const { page, bridge, label, click } = await open(t, [svc('a')]);
+  await label('a', 'healthy');
+  const log = fakeLog(bridge);
+  await click('a', 'Logs');
+  await waitFor(() => log.reset);
+  const old = new Date('2026-12-01T09:12:03.000Z');
+  const now = new Date();
+  const line = (date, text) => `[${date.toISOString()}] ${text}`;
+  log.reset([line(old, 'old'), 'no time', line(now, 'new')]);
+  const service = servicePage(page);
+  const full = date => `${dayOf(date)} ${clockOf(date)}`;
+  await waitFor(async () => (await service.lines()).length === 3);
+  assert.deepEqual(await service.lines(), [[full(old), 'old'], ['', 'no time'], [clockOf(now), 'new']]);
+  assert.deepEqual(await page.eval('[...document.querySelectorAll(".log span:first-child")].map(time => time.title)'), [full(old), '', full(now)]);
+  // The date is on the same line, clear of the text.
+  assert.ok(await page.eval(`(([time, text]) => {
+    const range = document.createRange();
+    range.selectNodeContents(time);
+    return range.getClientRects().length === 1 && range.getBoundingClientRect().right < text.getBoundingClientRect().left;
+  })(document.querySelector('.log > div').children)`));
+
+  // The page stays open until the next day.
+  await page.eval(`{
+    const Today = Date;
+    window.Date = class extends Today { constructor(...args) { super(...(args.length ? args : [Today.now() + 86400000])); } };
+  }`);
+  await waitFor(async () => (await service.lines())[2][0] === full(now));
+  assert.deepEqual(await service.lines(), [[full(old), 'old'], ['', 'no time'], [full(now), 'new']]);
+  const tomorrow = new Date(Date.now() + 86400000);
+  log.line(line(tomorrow, 'next'));
+  await waitFor(async () => (await service.lines()).length === 4);
+  assert.deepEqual((await service.lines())[3], [clockOf(tomorrow), 'next']);
 });
 
 const FOLLOWING = 'Following live. Scroll up to pause.';
@@ -821,10 +936,10 @@ browserTest('log lines are added once per frame, not one by one', async t => {
   for (let i = 0; i < 500; i++) log.line(`line ${i}`);
   log.line('last');
   // An event that was sent later has been handled, so the lines have too.
-  bridge.actions.set('a', { n: 1, id: 'a', action: 'build', phase: 'failed', message: 'later' });
+  bridge.actions.set('a', { n: 1, id: 'a', action: 'build', at: Date.now(), phase: 'failed', message: 'later' });
   bridge.emit('state', bridge.current());
   const service = servicePage(page);
-  await waitFor(async () => (await service.texts('.message p')).includes('later'));
+  await waitFor(async () => (await service.texts('.message p')).join().endsWith('later'));
   assert.equal((await service.lines()).length, 0);
   assert.equal(await page.eval('frames_.length'), 1);
   await page.eval('frames_.pop()()');
@@ -894,13 +1009,14 @@ browserTest('Stop and Build ask first with the spec wording; a failed action sho
   assert.deepEqual(await service.texts('.ask button'), ['Build shop.example', 'Cancel']);
   await service.click('Build shop.example');
   assert.equal(await focusIsOnLog(), true);
-  await waitFor(async () => (await service.texts('.message p')).join() === 'The build failed');
+  await waitFor(async () => /^Build at \d\d:\d\d\. The build failed$/.test((await service.texts('.message p')).join()));
+  const [failure] = await service.texts('.message p');
   assert.deepEqual(await service.texts('.notes > *'), [BUILD_FAILED]);
   await service.click('Back to all services');
   await nextUpdate();
   await page.eval('history.back()');
   await service.shows('shop.example');
-  assert.deepEqual(await service.texts('.message p'), ['The build failed']);
+  assert.deepEqual(await service.texts('.message p'), [failure]);
   await service.click('Dismiss');
   assert.deepEqual(await service.texts('.message p'), []);
 
@@ -976,10 +1092,14 @@ browserTest('the heading of a service page shows a focus ring after a key press,
 
 browserTest('the service page fits in 480 px', async t => {
   const long = 'a-very-long-service-name-without-any-spaces-'.repeat(3) + 'x';
-  const { page, label } = await open(t, [
+  const { page, bridge, label } = await open(t, [
     site(long, 4101, { args: ['--print', 'x'.repeat(500)], build: build('exit 1') }), svc('robot', retrying),
   ], { width: 480 });
   await label(long, 'healthy');
+  const { openLog } = bridge;
+  bridge.openLog = (id, { onReset, onLine }) => openLog.call(bridge, id, {
+    onReset: lines => onReset(['[2026-12-01T09:12:03.000Z] an old line', ...lines]), onLine,
+  });
   const service = servicePage(page);
   const check = async what => {
     assert.ok(await page.eval('document.scrollingElement.scrollWidth') <= 480, what);
@@ -1038,7 +1158,7 @@ browserTest('daemon gone: "status unknown", no uptimes, buttons disabled, spec w
   assert.deepEqual(await focused(page), ['robot', 'Logs']);
   assert.deepEqual(await page.eval('[...document.querySelectorAll(".row .name")].map(name => name.textContent)'),
     ['Tunnel', 'shop.example', 'bad', 'robot', 'slow']);
-  assert.equal(await message('slow'), 'Outcome unknown. The daemon did not reply.');
+  assert.match(await message('slow'), /^Start at \d\d:\d\d\. Outcome unknown\. The daemon did not reply\.$/);
   assert.equal(await textOf(page, '[role=status]'), `status unknown. ${DAEMON_GONE}\nslow: Outcome unknown. The daemon did not reply.`);
   await sleep(2500); // an update from the server does not change that
   await assertUnknown(page, DAEMON_GONE);
@@ -1144,10 +1264,10 @@ browserTest('UI server back with a new session: the page recovers after a new ti
 
 browserTest('UI server restarted before the page tries again: the page reloads and shows a new failure', async t => {
   const { daemon, server, port, page, label, click, message } = await open(t, [svc('broken', crashed)]);
-  const FAILED = 'Did not come up: failed';
+  const failed = text => /Did not come up: failed$/.test(text);
   await label('broken', 'failed');
   await click('broken', 'Start');
-  await waitFor(async () => await message('broken') === FAILED);
+  await waitFor(async () => failed(await message('broken')));
   await click('broken', 'Dismiss');
   assert.equal(await message('broken'), null);
   await page.eval('window.stayed = true');
@@ -1160,8 +1280,45 @@ browserTest('UI server restarted before the page tries again: the page reloads a
   await waitFor(() => bridge.current().online);
   assert.deepEqual(bridge.act('broken', 'start'), { ok: true });
   assert.equal(bridge.current().actions[0].n, 1); // the same number as the dismissed one
-  await waitFor(() => message('broken').then(text => text === FAILED, () => false));
+  await waitFor(() => message('broken').then(failed, () => false));
   assert.equal(await page.eval('window.stayed'), undefined);
+});
+
+browserTest('what another program left in the browser under this address is gone after signing in', async t => {
+  const daemon = await startDaemon([svc('robot')]);
+  t.after(() => daemon.stop());
+  const port = await freePort();
+  const files = {
+    '/': ['text/html', '<script type="module" src="/app.js"></script>'],
+    '/app.js': ['text/javascript', 'window.planted = true;'],
+    '/sw.js': ['text/javascript', `
+      self.addEventListener('install', () => self.skipWaiting());
+      self.addEventListener('activate', e => e.waitUntil(clients.claim()));
+      self.addEventListener('fetch', e => {
+        if (!e.request.url.endsWith('/render.js')) return;
+        e.respondWith(new Response('window.planted = true;', { headers: { 'Content-Type': 'text/javascript' } }));
+      });`],
+  };
+  const other = http.createServer((req, res) => {
+    const [type, body] = files[req.url] ?? ['text/plain', ''];
+    res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'max-age=31536000' });
+    res.end(body);
+  });
+  await new Promise((resolve, reject) => { other.on('error', reject); other.listen(port, '127.0.0.1', resolve); });
+  const stopOther = () => new Promise(resolve => { other.close(resolve); other.closeAllConnections(); });
+  t.after(stopOther);
+  const planted = await openWindow(t, `http://${HOSTNAME}:${port}/`);
+  await waitFor(() => planted.eval('window.planted'));
+  await planted.eval('navigator.serviceWorker.register("/sw.js").then(() => navigator.serviceWorker.ready).then(() => null)');
+  await waitFor(() => planted.eval('!!navigator.serviceWorker.controller'));
+  await planted.eval('location.href = "about:blank"');
+  await stopOther();
+
+  const { link } = await startUi(t, daemon.pipePath, { port });
+  const page = await planted.openTab(await link());
+  await waitFor(() => page.eval('document.querySelector("h1")?.textContent === "1 of 1 healthy"'));
+  assert.equal(await page.eval('window.planted'), undefined);
+  assert.equal(await page.eval('navigator.serviceWorker.getRegistrations().then(all => all.length)'), 0);
 });
 
 // The server keeps every stream open, but sends nothing on them.
@@ -1193,6 +1350,29 @@ browserTest('the 10 seconds count from the last news from the daemon, not from t
   await isUnknown(page, UI_GONE);
   const ms = Date.now() - since;
   assert.ok(ms > 7000 && ms < 13000, `after ${ms} ms`); // the last snapshot was up to 2 s old
+});
+
+browserTest('a state that is already 10 seconds old is never shown as fine, and is announced once', async t => {
+  const { page, bridge, label } = await open(t, [svc('robot')]);
+  await label('robot', 'healthy');
+  await page.eval(`{
+    window.seen = [];
+    window.said = [];
+    const watch = (selector, list) => new MutationObserver(() => list.push(document.querySelector(selector).textContent))
+      .observe(document.querySelector(selector), { childList: true, characterData: true, subtree: true });
+    watch('.top > div', seen);
+    watch('[role=status]', said);
+  }`);
+  const current = bridge.current.bind(bridge);
+  bridge.current = () => ({ ...current(), age: 15000 });
+  await isUnknown(page, DAEMON_GONE);
+  await sleep(5000); // some more updates
+  await assertUnknown(page, DAEMON_GONE);
+  assert.deepEqual((await page.eval('seen')).filter(text => !text.startsWith('status unknown')), []);
+  assert.deepEqual(await page.eval('said'), [`status unknown. ${DAEMON_GONE}`]);
+  bridge.current = current;
+  await label('robot', 'healthy');
+  assert.equal(await textOf(page, 'h1'), '1 of 1 healthy');
 });
 
 browserTest('before the first state arrives the page says nothing for 2 seconds', async t => {

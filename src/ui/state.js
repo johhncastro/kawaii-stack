@@ -5,17 +5,18 @@ const ACTIONS = ['start', 'stop', 'restart', 'build'];
 
 // Everything that follows from the label. `allows` is the action rule table:
 // the daemon does not guard against overlapping restarts and builds itself.
+// `down` means that it has no process, or is about to lose it.
 const LABELS = {
   healthy: {
     tone: 'ok', face: 'happy', allows: ['stop', 'restart', 'build'],
     tooltip: 'It started and is still running. The daemon cannot tell whether it is doing its job, so check the logs if in doubt.',
   },
   'not running': {
-    tone: 'bad', face: 'out', allows: ['start'],
+    tone: 'bad', face: 'out', down: true, allows: ['start'],
     tooltip: 'The daemon calls it healthy but has no process for it. The logs may say why.',
   },
   building: {
-    tone: 'warn', face: 'open', allows: [],
+    tone: 'warn', face: 'open', down: true, allows: [],
     tooltip: 'It is offline while it builds. The logs show the progress.',
   },
   starting: {
@@ -23,7 +24,7 @@ const LABELS = {
     tooltip: 'It was just started and is not confirmed to be up yet. The logs show how far it got.',
   },
   stopping: {
-    tone: 'warn', face: 'asleep', allows: [],
+    tone: 'warn', face: 'asleep', down: true, allows: [],
     tooltip: 'The daemon is ending its process. The logs show when that is done.',
   },
   degraded: {
@@ -31,11 +32,11 @@ const LABELS = {
     tooltip: 'It did not answer the latest health check on its local port. The logs may say why.',
   },
   'crashed, retrying': {
-    tone: 'warn', face: 'ouch', allows: ['stop', 'restart'],
+    tone: 'warn', face: 'ouch', down: true, allows: ['stop', 'restart'],
     tooltip: 'It exited or stopped answering, and the daemon will start it again. The logs may say why.',
   },
   failed: {
-    tone: 'bad', face: 'out', allows: ['start'],
+    tone: 'bad', face: 'out', down: true, allows: ['start'],
     tooltip: 'It is not running, and the daemon will not retry by itself. The logs may say why.',
   },
   external: {
@@ -43,11 +44,11 @@ const LABELS = {
     tooltip: 'Something else answered on its port, so the daemon did not start it. The logs only cover what the daemon started.',
   },
   stopped: {
-    tone: 'idle', face: 'asleep', allows: ['start', 'build'],
+    tone: 'idle', face: 'asleep', down: true, allows: ['start', 'build'],
     tooltip: 'The daemon is not running it. The logs show earlier runs.',
   },
   disabled: {
-    tone: 'idle', face: 'asleep', allows: ['start', 'build'],
+    tone: 'idle', face: 'asleep', down: true, allows: ['start', 'build'],
     tooltip: 'It is turned off in services.json, so the daemon does not start it by itself. The logs show earlier runs.',
   },
 };
@@ -120,7 +121,7 @@ export function viewOf(status, domain = null) {
   const { id, name, type, state, restarts, hasBuild, enabled } = status;
   const pid = status.pid ?? null; // a program that never launched has none
   const label = labelOf(status);
-  const { tone, face, tooltip } = lookOf(label);
+  const { tone, face, down = false, tooltip } = lookOf(label);
   const healthy = label === 'healthy';
   const offers = ACTIONS.filter(action => checkAction(status, action, false).ok);
   const confirm = {};
@@ -144,6 +145,7 @@ export function viewOf(status, domain = null) {
     tone,
     face: healthy && status.buildState === 'building' ? 'open' : face,
     healthy,
+    down,
     // the daemon keeps startedAt after a service stops
     upSince: pid && ['starting', 'healthy', 'degraded'].includes(state) ? status.startedAt : null,
     notes: notesOf(status, tone),
@@ -154,21 +156,31 @@ export function viewOf(status, domain = null) {
 }
 
 function troubleText({ title, label }) {
-  if (label === 'failed') return `${title} failed.`;
-  if (label === 'crashed, retrying') return `${title} crashed and is retrying.`;
-  return `${title} is ${label}.`;
+  if (label === 'failed') return `${title} failed`;
+  if (label === 'crashed, retrying') return `${title} crashed and is retrying`;
+  return `${title} is ${label}`;
+}
+
+// The public sites are reached through a tunnel. One that works is enough.
+function sitesAreOffline(views) {
+  const tunnels = views.filter(v => v.type === 'tunnel');
+  return tunnels.length > 0 && tunnels.every(v => v.down) && views.some(v => v.type === 'web');
 }
 
 export function summarize(views) {
   const counted = views.filter(v => v.enabled);
   const trouble = counted.filter(v => !v.healthy);
+  const offline = sitesAreOffline(views);
+  // Then a disabled tunnel is named too, though it does not count.
+  const causes = v => offline && v.type === 'tunnel';
+  const named = views.filter(v => trouble.includes(v) || causes(v));
   let tone = 'ok';
-  if (trouble.length) tone = trouble.some(v => v.label === 'failed') ? 'bad' : 'warn';
+  if (named.length) tone = trouble.some(v => v.label === 'failed') ? 'bad' : 'warn';
   return {
     healthy: counted.length - trouble.length,
     total: counted.length,
     tone,
-    text: trouble.map(troubleText).join(' ') || 'The daemon is online.',
+    text: named.map(v => `${troubleText(v)}${causes(v) ? ', so all public sites are offline' : ''}.`).join(' ') || 'The daemon is online.',
   };
 }
 

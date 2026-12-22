@@ -51,6 +51,12 @@ for (const { status, ...expected } of SITUATIONS) {
   });
 }
 
+test('down: every label without a process, but not one that the daemon does not know', () => {
+  const labels = SITUATIONS.filter(({ status }) => viewOf(status).down).map(({ label }) => label);
+  assert.deepEqual(labels, ['not running', 'building', 'stopping', 'crashed, retrying', 'failed', 'stopped', 'disabled']);
+  assert.equal(viewOf(st({ state: 'paused' })).down, false);
+});
+
 test('look: a pid left out by the daemon counts as missing', () => {
   // A program that cannot be launched has pid undefined, which JSON drops.
   const { pid, ...status } = st();
@@ -71,7 +77,7 @@ test('passes on the plain facts and nothing else from the status', () => {
     restarts: 2, lastExit: 0, hasBuild: true, enabled: true,
   });
   assert.deepEqual(Object.keys(view).sort(), [
-    'confirm', 'enabled', 'face', 'hasBuild', 'healthy', 'id', 'label', 'lastExit', 'name', 'notes',
+    'confirm', 'down', 'enabled', 'face', 'hasBuild', 'healthy', 'id', 'label', 'lastExit', 'name', 'notes',
     'offers', 'pid', 'port', 'restarts', 'title', 'tone', 'tooltip', 'type', 'upSince', 'url',
   ]);
 });
@@ -201,6 +207,32 @@ test('summary leaves disabled services out, whatever their state', () => {
     assert.deepEqual(summarize([viewOf(st()), viewOf(bot({ state, enabled: false }))]),
       { healthy: 1, total: 1, tone: 'ok', text: 'The daemon is online.' }, state);
   }
+});
+
+test('summary says that all public sites are offline when no tunnel is running', () => {
+  const site = viewOf(st(), 'popular.fyi');
+  const popbot = viewOf(bot());
+  const tunnel = overrides => viewOf(st({ id: 'cf', name: 'cf', type: 'tunnel', port: null, hasBuild: false, ...overrides }));
+  for (const [status, tone, text] of [
+    [down('failed'), 'bad', 'Tunnel failed, so all public sites are offline.'],
+    [down('stopped'), 'warn', 'Tunnel is stopped, so all public sites are offline.'],
+    [{ state: 'stopping' }, 'warn', 'Tunnel is stopping, so all public sites are offline.'],
+    [down('backoff'), 'warn', 'Tunnel crashed and is retrying, so all public sites are offline.'],
+    [{ pid: null }, 'warn', 'Tunnel is not running, so all public sites are offline.'],
+    // The daemon does not know whether these work.
+    [down('external'), 'warn', 'Tunnel is external.'],
+    [{ state: 'starting' }, 'warn', 'Tunnel is starting.'],
+  ]) {
+    assert.deepEqual(summarize([tunnel(status), site, popbot]), { healthy: 2, total: 3, tone, text }, text);
+  }
+  // A disabled one is not counted, but the sites are offline all the same.
+  const off = tunnel(down('stopped', { enabled: false }));
+  assert.deepEqual(summarize([off, site]),
+    { healthy: 1, total: 1, tone: 'warn', text: 'Tunnel is disabled, so all public sites are offline.' });
+  // Without sites, or with another tunnel that is running, that is not so.
+  assert.equal(summarize([tunnel(down('failed')), popbot]).text, 'Tunnel failed.');
+  assert.equal(summarize([off, popbot]).text, 'The daemon is online.');
+  assert.equal(summarize([tunnel(down('failed')), tunnel(), site]).text, 'Tunnel failed.');
 });
 
 // ---- checkAction ------------------------------------------------------

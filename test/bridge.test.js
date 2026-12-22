@@ -46,6 +46,8 @@ function makeBridge(t, pipePath, domains = new Map()) {
   };
 }
 
+const withoutTime = ({ at, ...action }) => action;
+
 // A test daemon with these services, and a bridge that is online.
 async function setup(t, services) {
   const daemon = await startDaemon(services);
@@ -193,7 +195,7 @@ test('service whose program cannot be launched is "not running", and restarting 
   await label('not running');
   // Start is what the UI offers here. The daemon gets it as a restart.
   assert.deepEqual(bridge.act('a', 'start'), { ok: true });
-  assert.deepEqual(await result(), {
+  assert.deepEqual(withoutTime(await result()), {
     n: 1, id: 'a', action: 'start', phase: 'failed', message: 'Did not come up: not running',
   });
 });
@@ -271,9 +273,12 @@ test('restart: working then done, only after the service is healthy again', asyn
   await label('healthy');
   const { pid } = view('a');
   states.length = 0;
+  const before = Date.now();
   assert.deepEqual(bridge.act('a', 'restart'), { ok: true });
-  assert.deepEqual(states.at(-1).actions, [{ n: 1, id: 'a', action: 'restart', phase: 'working', message: '' }]);
-  assert.deepEqual(await result(), { n: 1, id: 'a', action: 'restart', phase: 'done', message: '' });
+  const [{ at }] = states.at(-1).actions;
+  assert.ok(at >= before && at <= Date.now(), `${at}`);
+  assert.deepEqual(states.at(-1).actions, [{ n: 1, id: 'a', action: 'restart', at, phase: 'working', message: '' }]);
+  assert.deepEqual(await result(), { n: 1, id: 'a', action: 'restart', at, phase: 'done', message: '' });
   const seen = states.map(s => `${s.actions[0].phase} ${s.services[0].label}`);
   assert.ok(seen.includes('working starting'), seen.join());
   assert.equal(seen.find(s => !s.startsWith('working')), 'done healthy');
@@ -320,9 +325,9 @@ test('stop during a watched restart reports only the stop', async t => {
   bridge.act('a', 'restart');
   await waitFor(() => bridge.act('a', 'stop').ok); // possible once the daemon has replied
   const stopped = { n: 2, id: 'a', action: 'stop', phase: 'done', message: '' };
-  assert.deepEqual(await result(), stopped);
+  assert.deepEqual(withoutTime(await result()), stopped);
   await sleep(300);
-  assert.deepEqual(bridge.current().actions, [stopped]);
+  assert.deepEqual(bridge.current().actions.map(withoutTime), [stopped]);
   const seen = new Set(states.flatMap(s => s.actions).map(a => `${a.action} ${a.phase}`));
   assert.deepEqual([...seen], ['restart working', 'stop working', 'stop done']);
 });
@@ -335,7 +340,7 @@ test('a new action replaces the last result and has a higher n', async t => {
   bridge.act('a', 'stop');
   assert.equal((await result('a')).n, 2);
   bridge.act('b', 'start');
-  assert.deepEqual(await result('b'), { n: 3, id: 'b', action: 'start', phase: 'done', message: '' });
+  assert.deepEqual(withoutTime(await result('b')), { n: 3, id: 'b', action: 'start', phase: 'done', message: '' });
   assert.equal(bridge.current().actions.length, 2);
 });
 
@@ -359,7 +364,7 @@ test('start on a failed service gives it a full set of retries', async t => {
   await label('failed');
   assert.equal(view('a').restarts, 2);
   assert.deepEqual(bridge.act('a', 'start'), { ok: true });
-  assert.deepEqual(await result(), {
+  assert.deepEqual(withoutTime(await result()), {
     n: 1, id: 'a', action: 'start', phase: 'failed', message: 'Did not come up: crashed, retrying',
   });
   await label('failed');
@@ -371,7 +376,7 @@ test('failed build of a running service reports failed and leaves it healthy', a
   await label('healthy');
   const { pid } = view('a');
   assert.deepEqual(bridge.act('a', 'build'), { ok: true });
-  assert.deepEqual(await result(), {
+  assert.deepEqual(withoutTime(await result()), {
     n: 1, id: 'a', action: 'build', phase: 'failed', message: 'The build failed',
   });
   assert.equal(view('a').label, 'healthy');
@@ -424,7 +429,7 @@ test('daemon vanishes during an action: phase unknown', async t => {
   await daemon.kill();
   await waitFor(() => !bridge.current().online);
   const message = 'Outcome unknown. The daemon did not reply.';
-  assert.deepEqual(bridge.current().actions, [
+  assert.deepEqual(bridge.current().actions.map(withoutTime), [
     { n: 1, id: 'a', action: 'start', phase: 'unknown', message },
     { n: 2, id: 'b', action: 'start', phase: 'unknown', message },
   ]);

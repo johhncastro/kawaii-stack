@@ -34,6 +34,7 @@ const unknown = view => ({
   face: 'open',
   tooltip: 'There is no news about it at the moment.',
   healthy: false,
+  down: false,
   upSince: null,
   pid: null,
   restarts: null,
@@ -142,11 +143,12 @@ function onState(next) {
     .filter(({ id, phase }) => phase !== 'working' && actionOf(latest, id)?.phase === 'working')
     .map(({ id, action, phase, message }) => resultText(id, phase === 'done' ? `${action} done` : message));
   latest = next;
-  trouble = null;
   quiet = false;
   triedFull = false;
   clearTimeout(staleTimer);
-  staleTimer = setTimeout(onSilence, STALE_MS - next.age);
+  // The UI server just answered, so if this is old news the daemon is silent.
+  trouble = next.age < STALE_MS ? null : DAEMON_GONE;
+  if (!trouble) staleTimer = setTimeout(onSilence, STALE_MS - next.age);
   update(results);
 }
 

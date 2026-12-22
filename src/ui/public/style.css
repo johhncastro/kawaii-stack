@@ -239,23 +239,24 @@ h2 span { margin-left: 10px; color: var(--soft); font-size: 15px; font-weight: 4
   font: 13px/1.72 "Cascadia Mono", Consolas, monospace;
 }
 .log > div { display: grid; grid-template-columns: 74px minmax(0, 1fr); white-space: pre-wrap; overflow-wrap: anywhere; }
+.log > .old { grid-template-columns: 158px minmax(0, 1fr); } /* with a date */
 .log span:first-child { color: #a28fba; }
 .live { display: flex; align-items: center; gap: 14px; min-height: 36px; margin-top: 8px; color: var(--soft); font-size: 15px; }
 dl { margin: 4px 0 0; overflow-wrap: anywhere; }
 dt { color: var(--soft); font-size: 14.5px; }
 dd { margin: 0 0 15px; font-size: 19px; font-weight: 600; font-variant-numeric: tabular-nums; }
 
-/* ---- nothing is known for sure ---- */
+/* ---- nothing is known for sure, or the tunnel is down ---- */
 
-.unknown .cols > :not(.acts) { opacity: .5; }
-.unknown .fur { fill: #8d78ad; }
-.unknown .tunnel .line { background: var(--grey-pipe); color: var(--text); }
-.unknown .tunnel .line :is(.id, .state) { color: inherit; }
-.unknown .tunnel .line :focus-visible { outline-color: var(--text); }
-.unknown .piped .tunnel .below::before,
-.unknown .piped .site::before,
-.unknown .piped .site .line::before,
-.unknown .piped .site .line::after { background: var(--grey-pipe); }
+:is(.unknown, .down .site) .cols > :not(.acts) { opacity: .5; }
+:is(.unknown, .down .site) .fur { fill: #8d78ad; }
+:is(.unknown, .down) .tunnel .line { background: var(--grey-pipe); color: var(--text); }
+:is(.unknown, .down) .tunnel .line :is(.id, .up, .state, .ok, .warn, .bad, .idle) { color: inherit; }
+:is(.unknown, .down) .tunnel .line :focus-visible { outline-color: var(--text); }
+:is(.unknown, .down) .piped .tunnel .below::before,
+:is(.unknown, .down) .piped .site::before,
+:is(.unknown, .down) .piped .site .line::before,
+:is(.unknown, .down) .piped .site .line::after { background: var(--grey-pipe); }
 
 /* ---- smaller windows ---- */
 
@@ -268,6 +269,7 @@ dd { margin: 0 0 15px; font-size: 19px; font-weight: 600; font-variant-numeric: 
 }
 
 @media (max-width: 719px) {
+  .log > .old { grid-template-columns: 86px minmax(0, 1fr); } /* the time goes under the date */
   .cols { display: flex; flex-wrap: wrap; gap: 6px 14px; }
   .cols > :first-child { flex: 1 0 100%; }
   .acts { margin-left: auto; }
