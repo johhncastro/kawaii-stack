@@ -3,7 +3,7 @@
 
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 
-const HOST_NAME = 'kawaii-stack.localhost';
+export const HOSTNAME = 'kawaii-stack.localhost';
 const COOKIE_NAME = 'kawaii_session';
 const TICKET_MS = 60 * 1000;
 
@@ -18,7 +18,7 @@ function sameSecret(given, secret) {
 
 // One session per server run, shared by every window that brings a ticket.
 export function createAccess({ port, now = Date.now }) {
-  const host = `${HOST_NAME}:${port}`;
+  const host = `${HOSTNAME}:${port}`;
   const origin = `http://${host}`;
   const cookie = `${COOKIE_NAME}=${newSecret()}`;
   const tickets = new Map(); // ticket -> when it expires
