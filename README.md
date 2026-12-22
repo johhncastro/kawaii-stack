@@ -57,6 +57,8 @@ without tabs, or else a tab in the default browser.
 - The server is its own process, so the services do not notice when it stops or
   crashes. It exits by itself 10 minutes after the last window closes, and
   writes its own log to `logs\ui.log`.
+- After updating the code, run `stack ui stop`, then `stack ui`. Until then the
+  old version stays open. The services are not affected.
 - It listens on port 7700, on `127.0.0.1` and `[::1]` only, and hands out
   sign-in tickets on the named pipe `\\.\pipe\kawaii-stack-ui`.
 
@@ -116,6 +118,10 @@ not auto-started. The installer creates `services.json` from the example if it
 is missing and asks you to edit it first.
 
 ## Install / uninstall
+
+The uninstaller does not know about the web UI. Before you run it, run
+`stack ui stop` and delete **kawaii-stack** from the Start menu if you added it.
+Otherwise the UI's server can keep the `logs` folder locked, and the shortcut stays.
 
 ```powershell
 # admin PowerShell
