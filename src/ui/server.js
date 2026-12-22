@@ -27,6 +27,11 @@ const HEADERS = {
 // Everything that is served from disk. No path is ever built from a URL.
 const FILES = new Map([
   ['/', { file: 'index.html', type: 'text/html; charset=utf-8' }],
+  ['/style.css', { file: 'style.css', type: 'text/css; charset=utf-8' }],
+  ['/app.js', { file: 'app.js', type: 'text/javascript; charset=utf-8' }],
+  ['/render.js', { file: 'render.js', type: 'text/javascript; charset=utf-8' }],
+  ['/cats.js', { file: 'cats.js', type: 'text/javascript; charset=utf-8' }],
+  ['/favicon.svg', { file: 'favicon.svg', type: 'image/svg+xml' }],
 ]);
 
 const ACTION_PATH = /^\/api\/services\/([^/]+)\/(start|stop|restart|build)$/;

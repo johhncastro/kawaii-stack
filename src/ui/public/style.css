@@ -1,0 +1,228 @@
+:root {
+  color-scheme: dark;
+  --night: #2a1a3e;
+  --plum: #3b2856;
+  --text: #fff1fa;
+  --soft: #c9b6dc;
+  --ink: #2a1a3e;
+  --mint: #87ffaf;
+  --amber: #ffcf7a;
+  --coral: #ff8f9f;
+  --pink: #ffafd7;
+  --grey-pipe: #56427a;
+  --pipe: 16px;
+  --pipe-left: 30px;
+  --cat-left: 68px;
+  --cat: 54px;
+  --name-left: 136px;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  background: var(--night);
+  color: var(--text);
+  font: 400 16px/1.4 Bahnschrift, "Segoe UI", sans-serif;
+}
+main { max-width: 1120px; margin: 0 auto; padding: 34px 32px 30px; }
+p { margin: 0; }
+a {
+  color: inherit;
+  text-decoration: underline 1px #7d64a0;
+  text-underline-offset: 5px;
+}
+button {
+  padding: 11px 15px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--plum);
+  color: var(--text);
+  font: 600 15px/1 Bahnschrift, "Segoe UI", sans-serif;
+  cursor: pointer;
+}
+button.main { background: var(--pink); color: var(--ink); }
+button.stop { background: none; box-shadow: inset 0 0 0 1.5px #85536f; color: var(--coral); }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
+
+.ok { color: var(--mint); }
+.warn { color: var(--amber); }
+.bad { color: var(--coral); }
+.idle { color: var(--soft); }
+
+/* For screen readers only. */
+.announce { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+.mark { display: block; height: 20px; margin-bottom: 26px; fill: var(--pink); }
+
+.fur { fill: var(--fur); }
+.eyes, .mouth { fill: none; stroke: var(--ink); stroke-width: 3.4; stroke-linecap: round; stroke-linejoin: round; }
+.eyes.open { stroke-width: 6; }
+.mouth { stroke-width: 2.6; }
+
+/* ---- header ---- */
+
+.top { display: flex; justify-content: space-between; align-items: flex-end; gap: 20px; padding-right: 34px; }
+.top > div { min-width: 0; overflow-wrap: anywhere; }
+.top h1 { margin: 0; color: var(--text); font-size: 46px; line-height: 1.05; font-weight: 600; }
+.top.warn h1 { color: var(--amber); }
+.top.bad h1 { color: var(--coral); }
+.top p { margin: 8px 0 22px; color: var(--soft); font-size: 17px; }
+.sitter {
+  position: relative;
+  z-index: 3;
+  margin: 0 0 -5px;
+  color: var(--pink);
+  font: 21px/1.16 "Cascadia Mono", Consolas, monospace;
+}
+
+/* ---- rows ---- */
+
+.line {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 76px;
+  padding: 8px 14px 8px var(--name-left);
+  cursor: pointer;
+}
+.line .cat {
+  position: absolute;
+  left: var(--cat-left);
+  top: 50%;
+  z-index: 1;
+  width: var(--cat);
+  transform: translateY(-50%);
+}
+.cols {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 146px 100px 168px;
+  align-items: center;
+  column-gap: 14px;
+  overflow-wrap: anywhere;
+}
+.name { font-size: 19px; font-weight: 600; line-height: 1.25; }
+.id { display: flex; flex-wrap: wrap; column-gap: 10px; color: var(--soft); font-size: 14.5px; }
+.id > :empty { display: none; }
+.state { font-weight: 600; }
+.up { color: var(--soft); font-variant-numeric: tabular-nums; }
+.acts, .choices { display: flex; gap: 8px; justify-content: flex-end; }
+.acts { white-space: nowrap; }
+
+.bots, .others { margin-top: 26px; }
+h2 { margin: 0 0 2px; font-size: 19px; font-weight: 600; }
+h2 span { margin-left: 10px; color: var(--soft); font-size: 15px; font-weight: 400; }
+
+/* ---- the tunnel and its pipe ---- */
+
+.tunnel .line {
+  z-index: 2;
+  min-height: 68px;
+  padding-left: var(--pipe-left);
+  border-radius: 34px;
+  background: linear-gradient(90deg, #ffafd7, #ff9bee 16%, #d79bff 34%, #b79bff 50%, #93b7ff 64%, #6fdcff 78%, #6fffdc 90%, #87ffaf);
+  color: var(--ink);
+}
+.tunnel .name { font-size: 20px; }
+.tunnel .id, .tunnel .up { color: #3f2a5a; }
+.tunnel .line :is(.ok, .warn, .bad, .idle) { color: var(--ink); }
+.tunnel .line button { background: rgba(42, 26, 62, .88); }
+.tunnel .line button.main { color: var(--text); }
+.tunnel .line :focus-visible { outline-color: var(--ink); }
+
+/* Down past the prompt and the message under the tunnel. */
+.piped .tunnel .below { position: relative; }
+.piped .tunnel .below::before {
+  content: "";
+  position: absolute;
+  left: var(--pipe-left);
+  top: -8px;
+  bottom: 0;
+  width: var(--pipe);
+  background: var(--pink);
+}
+.piped .tunnel .below:has(.ask)::before { background: var(--grey-pipe); }
+
+/* Down past every site but the last, each part blending into the next colour. */
+.site { position: relative; }
+.piped .site:not(:last-child)::before,
+.piped .site:last-child .line::before {
+  content: "";
+  position: absolute;
+  left: var(--pipe-left);
+  top: 0;
+  width: var(--pipe);
+  height: 100%;
+  background: linear-gradient(var(--c), var(--d));
+}
+.piped .site:last-child .line::before {
+  height: calc(50% + var(--pipe) / 2);
+  background: var(--c);
+  border-bottom-left-radius: 14px;
+}
+/* Like the part above, tucked under the round end of the tunnel. */
+.piped .site:first-child:not(:last-child)::before { top: -8px; height: calc(100% + 8px); }
+.piped .site:first-child:last-child .line::before { top: -8px; height: calc(50% + var(--pipe) / 2 + 8px); }
+
+/* The branch to one site. */
+.piped .site .line::after {
+  content: "";
+  position: absolute;
+  left: calc(var(--pipe-left) + var(--pipe) - 2px);
+  top: calc(50% - var(--pipe) / 2);
+  width: calc(var(--cat-left) - var(--pipe-left) - 2px);
+  height: var(--pipe);
+  background: var(--c);
+}
+.piped .site.cut .line::after { width: 12px; border-radius: 0 6px 6px 0; }
+
+.piped .site.dimmed::before,
+.piped .site.dimmed .line::before,
+.piped .site.dimmed .line::after { background: var(--grey-pipe); }
+.dimmed .cols { opacity: .5; }
+.dimmed .fur { fill: #8d78ad; }
+
+/* ---- under a row: the prompt, and why an action did not work ---- */
+
+.below { display: flow-root; } /* or the margins in it would leave gaps in the pipe */
+.ask, .message {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 14px calc(var(--name-left) - 24px);
+  padding: 16px 14px 16px 24px;
+  border-radius: 22px;
+  background: var(--plum);
+  overflow-wrap: anywhere;
+}
+.ask p, .message p { flex: 1 1 200px; min-width: 0; }
+.choices { flex-wrap: wrap; margin-left: auto; }
+.choices button { max-width: 100%; }
+.ask b { display: block; font-size: 19px; font-weight: 600; }
+.ask button:not(.main), .message button { background: var(--night); }
+.tunnel .ask, .tunnel .message { margin: 10px 0 0 var(--cat-left); }
+/* Slides out from under the tunnel. */
+.tunnel .ask { margin-top: -34px; padding: 52px 14px 18px 24px; border-radius: 0 0 22px 22px; }
+
+/* ---- smaller windows ---- */
+
+@media (max-width: 899px) {
+  :root { --pipe: 14px; --pipe-left: 20px; --cat-left: 48px; --cat: 48px; --name-left: 108px; }
+  main { padding: 26px 18px 24px; }
+  .cols { grid-template-columns: minmax(0, 1fr) 124px 84px 156px; column-gap: 10px; }
+}
+
+@media (max-width: 719px) {
+  .cols { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+  .cols > :first-child { flex: 1 0 100%; }
+  .up:empty { display: none; }
+  .acts { margin-left: auto; }
+  .line { padding-top: 12px; padding-bottom: 12px; }
+  .top h1 { font-size: 40px; }
+}
