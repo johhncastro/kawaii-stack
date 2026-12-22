@@ -3,6 +3,7 @@
 //   stack status          one-shot status table
 //   stack start|stop|restart|build <svc>
 //   stack logs <svc> [-f]
+//   stack ui [stop]       open the web UI, or stop its server
 //   stack daemon [config] run the supervisor in the foreground (Scheduled Task target)
 //   stack shutdown        stop all services and exit the daemon
 
@@ -93,6 +94,8 @@ usage:
   stack restart <svc>       restart a service
   stack build <svc>         force rebuild (kawaii, popbot); restarts it if running
   stack logs <svc> [-f]     show last 200 log lines (-f to follow)
+  stack ui                  open the web UI in its own window
+  stack ui stop             stop the web UI's server (never affects services)
   stack shutdown            stop ALL services and exit the daemon
   stack daemon              run the supervisor in the foreground
   stack help                this text`);
@@ -112,6 +115,11 @@ async function main() {
     return runTui();
   }
   if (cmd === 'daemon') { await import('./daemon.js'); return; }
+  if (cmd === 'ui') {
+    const { runUi } = await import('./ui/launch.js');
+    process.exitCode = await runUi(rest);
+    return;
+  }
   if (cmd === 'help' || cmd === '--help' || cmd === '-h') { printHelp(); return; }
 
   let sock;

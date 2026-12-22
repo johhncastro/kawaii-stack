@@ -1,0 +1,161 @@
+// `stack ui`: finds the UI server or starts it in the background, gets a
+// sign-in ticket over its pipe and opens the window. Only runUi() knows the
+// real port, pipe and paths.
+
+import fs from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { writeMsg, makeLineParser } from '../protocol.js';
+import { HOSTNAME, PORT, UI_PIPE } from './server.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+const ASK_EVERY_MS = 100;
+const ANSWER_MS = 5000;
+const STOP_MS = 5000;
+const LOST_RACE_MS = 1000;
+const LOG_MAX = 1024 * 1024;
+const LOG_LINES_SHOWN = 20;
+
+const USAGE = `usage:
+  stack ui                  open the web UI in its own window
+  stack ui stop             stop the web UI's server (never affects services)`;
+
+// The server's reply, or null when there is no server.
+export function askUi(pipe, cmd) {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect(pipe);
+    const timer = setTimeout(() => {
+      reject(new Error('The UI server does not answer.'));
+      sock.destroy();
+    }, ANSWER_MS);
+    sock.setEncoding('utf8');
+    sock.on('connect', () => writeMsg(sock, { cmd }));
+    sock.on('data', makeLineParser(reply => {
+      resolve(reply);
+      sock.destroy();
+    }));
+    sock.on('error', e => {
+      if (e.code === 'EPERM' || e.code === 'EACCES') {
+        reject(new Error('The UI server was started from an admin terminal. Run "stack ui stop" there, then try again.'));
+      }
+    });
+    sock.on('close', () => {
+      clearTimeout(timer);
+      resolve(null); // no effect if it was settled above
+    });
+  });
+}
+
+export async function openUi({ pipe, port, serverArgs, logFile, openWindow, timeoutMs = 8000 }) {
+  const reply = await askUi(pipe, 'ticket') ?? await startServer({ pipe, serverArgs, logFile, timeoutMs });
+  // It becomes part of a command line.
+  if (!/^[0-9a-f]{64}$/.test(reply.ticket)) throw new Error('The UI server gave an invalid ticket.');
+  await openWindow(`http://${HOSTNAME}:${port}/open?ticket=${reply.ticket}`);
+}
+
+// Starts a server that outlives this process. Gives the first ticket reply.
+async function startServer({ pipe, serverArgs, logFile, timeoutMs }) {
+  const logDir = path.dirname(logFile);
+  fs.mkdirSync(logDir, { recursive: true });
+  let logStart = fs.statSync(logFile, { throwIfNoEntry: false })?.size ?? 0;
+  if (logStart > LOG_MAX) {
+    fs.truncateSync(logFile);
+    logStart = 0;
+  }
+
+  let giveUpAt = Date.now() + timeoutMs;
+  const log = fs.openSync(logFile, 'a');
+  try {
+    const child = spawn(process.execPath, serverArgs, {
+      cwd: logDir, // Windows would lock the folder this command was run in
+      detached: true,
+      windowsHide: true,
+      stdio: ['ignore', log, log],
+    });
+    child.unref();
+    // Another launch may have won the port, and its server is about to answer.
+    child.once('exit', () => { giveUpAt = Math.min(giveUpAt, Date.now() + LOST_RACE_MS); });
+    await once(child, 'spawn');
+  } finally {
+    fs.closeSync(log);
+  }
+
+  while (Date.now() < giveUpAt) {
+    await sleep(ASK_EVERY_MS);
+    const reply = await askUi(pipe, 'ticket');
+    if (reply) return reply;
+  }
+  const lines = fs.readFileSync(logFile).subarray(logStart).toString().trimEnd().split(/\r?\n/);
+  throw new Error(`The UI server did not start. The end of its log, ${logFile}:\n${lines.slice(-LOG_LINES_SHOWN).join('\n')}`);
+}
+
+// Edge and Chrome can show a page as an app: no tabs and no address bar.
+export function browserCommand(url, exists = fs.existsSync) {
+  const folders = ['ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA'].map(name => process.env[name]).filter(Boolean);
+  const file = ['Microsoft\\Edge\\Application\\msedge.exe', 'Google\\Chrome\\Application\\chrome.exe']
+    .flatMap(program => folders.map(folder => path.join(folder, program)))
+    .find(candidate => exists(candidate));
+  if (file) return { file, args: [`--app=${url}`] };
+  return { file: 'rundll32.exe', args: ['url.dll,FileProtocolHandler', url] };
+}
+
+async function openWindow(url) {
+  const { file, args } = browserCommand(url);
+  const child = spawn(file, args, { detached: true, stdio: 'ignore' });
+  child.unref();
+  await once(child, 'spawn');
+}
+
+async function stopUi(ask) {
+  if (!await ask(UI_PIPE, 'stop')) {
+    console.log('The UI server is not running.');
+    return;
+  }
+  const giveUpAt = Date.now() + STOP_MS;
+  while (await ask(UI_PIPE, 'stop')) {
+    if (Date.now() > giveUpAt) throw new Error('The UI server did not stop.');
+    await sleep(ASK_EVERY_MS);
+  }
+  console.log('The UI server has stopped.');
+}
+
+async function waitForKey() {
+  const { stdin } = process;
+  console.error('\nPress any key to close this window.');
+  if (stdin.isTTY) stdin.setRawMode(true); // or it would wait for Enter
+  stdin.resume();
+  await Promise.race([once(stdin, 'data'), once(stdin, 'end')]);
+  stdin.pause();
+}
+
+// Gives the exit code. Tests replace what would touch the real server.
+export async function runUi(args, deps = {}) {
+  const use = { askUi, openUi, ...deps };
+  const command = args.join(' ');
+  try {
+    if (command === 'stop') {
+      await stopUi(use.askUi);
+    } else if (!args.length || command === '--from-shortcut') {
+      await use.openUi({
+        pipe: UI_PIPE,
+        port: PORT,
+        serverArgs: [path.join(ROOT, 'src', 'ui', 'main.js')],
+        logFile: path.join(ROOT, 'logs', 'ui.log'),
+        openWindow,
+      });
+    } else {
+      console.error(USAGE);
+      return 1;
+    }
+    return 0;
+  } catch (e) {
+    console.error(e.message);
+    if (command === '--from-shortcut') await waitForKey();
+    return 1;
+  }
+}
