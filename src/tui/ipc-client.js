@@ -7,8 +7,10 @@ import { EventEmitter } from 'node:events';
 import { PIPE_PATH, writeMsg, makeLineParser } from '../protocol.js';
 
 export class IpcClient extends EventEmitter {
-  constructor() {
+  constructor({ pipePath = PIPE_PATH } = {}) {
     super();
+    this.pipePath = pipePath;
+    this.stopped = false;
     this.sock = null;
     this.nextId = 1;
     this.pending = new Map();
@@ -26,13 +28,14 @@ export class IpcClient extends EventEmitter {
   }
 
   stop() {
+    this.stopped = true;
     clearInterval(this._beatTimer);
     clearTimeout(this._reconnectTimer);
     if (this.sock) { try { this.sock.destroy(); } catch { /* gone */ } }
   }
 
   _connect() {
-    const sock = net.connect(PIPE_PATH);
+    const sock = net.connect(this.pipePath);
     sock.setEncoding('utf8');
     this.sock = sock;
     sock.on('connect', () => {
@@ -63,7 +66,7 @@ export class IpcClient extends EventEmitter {
       this.connected = false;
       this.emit('offline');
     }
-    if (!this._reconnectTimer) {
+    if (!this.stopped && !this._reconnectTimer) {
       this._reconnectTimer = setTimeout(() => {
         this._reconnectTimer = null;
         this._connect();
@@ -71,17 +74,23 @@ export class IpcClient extends EventEmitter {
     }
   }
 
-  request(cmd, extra = {}, timeoutMs = 120000) {
+  // onReply runs once, before the promise resolves. For a real reply that is
+  // while the reply is parsed, ahead of any message that follows it.
+  request(cmd, extra = {}, timeoutMs = 120000, onReply = null) {
     return new Promise(resolve => {
-      if (!this.sock) { resolve({ ok: false, error: 'not connected' }); return; }
+      const done = msg => {
+        if (onReply) onReply(msg);
+        resolve(msg);
+      };
+      if (!this.sock) { done({ ok: false, error: 'not connected' }); return; }
       const id = this.nextId++;
-      this.pending.set(id, resolve);
+      this.pending.set(id, done);
       writeMsg(this.sock, { id, cmd, ...extra });
       if (timeoutMs) {
         const t = setTimeout(() => {
           if (this.pending.has(id)) {
             this.pending.delete(id);
-            resolve({ ok: false, error: 'request timed out' });
+            done({ ok: false, error: 'request timed out' });
           }
         }, timeoutMs);
         if (t.unref) t.unref();
