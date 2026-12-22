@@ -1,6 +1,7 @@
 // Live core of the UI server: one daemon connection for states and actions,
 // plus one per open log view. The rules themselves are in state.js.
 
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { IpcClient } from '../tui/ipc-client.js';
 import { viewOf, summarize, checkAction, judgeReply, judgeState } from './state.js';
@@ -49,6 +50,7 @@ export class Bridge extends EventEmitter {
     if (!pipePath) throw new Error('Bridge needs a pipePath');
     this.pipePath = pipePath;
     this.domains = domains;
+    this.run = randomUUID();   // tells pages that the numbers of the actions start over
     this.online = false;       // connected, and the first snapshot has arrived
     this.statuses = new Map(); // id -> latest daemon status, in the daemon's order
     this.actions = new Map();  // id -> latest action
@@ -89,6 +91,7 @@ export class Bridge extends EventEmitter {
   current() {
     const services = [...this.statuses.values()].map(s => viewOf(s, this.domains.get(s.id)));
     return {
+      run: this.run,
       online: this.online,
       services,
       summary: summarize(services),

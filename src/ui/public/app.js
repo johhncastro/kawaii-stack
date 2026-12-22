@@ -131,6 +131,13 @@ function connect() {
 }
 
 function onState(next) {
+  // This is another server than before. What was dismissed says nothing about
+  // its actions, and its page may be a newer one.
+  if (latest.run && next.run !== latest.run) {
+    source.close();
+    location.reload();
+    return;
+  }
   const results = next.actions
     .filter(({ id, phase }) => phase !== 'working' && actionOf(latest, id)?.phase === 'working')
     .map(({ id, action, phase, message }) => resultText(id, phase === 'done' ? `${action} done` : message));

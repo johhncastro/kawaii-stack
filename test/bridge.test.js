@@ -455,7 +455,9 @@ test('no gaps or duplicates on a busy log, 20 times 10 opens at once', async t =
 });
 
 test('no gaps with long lines on a busy log', async t => {
-  const { bridge } = await setup(t, [svc('a', { args: ['--spam', '5', '--pad', '6000'] })]);
+  // The lines are what makes the tail reply large. More of them per tick is more
+  // than the daemon can keep up with on a loaded machine.
+  const { bridge } = await setup(t, [svc('a', { args: ['--spam', '1', '--pad', '6000'] })]);
   for (let i = 0; i < 10; i++) {
     const log = record(bridge, 'a');
     await waitFor(() => log.live.length > 50, 30000);

@@ -1097,6 +1097,28 @@ browserTest('UI server back with a new session: the page recovers after a new ti
   await waitFor(async () => (await service.lines()).length);
 });
 
+browserTest('UI server restarted before the page tries again: the page reloads and shows a new failure', async t => {
+  const { daemon, server, port, page, label, click, message } = await open(t, [svc('broken', crashed)]);
+  const FAILED = 'Did not come up: failed';
+  await label('broken', 'failed');
+  await click('broken', 'Start');
+  await waitFor(async () => await message('broken') === FAILED);
+  await click('broken', 'Dismiss');
+  assert.equal(await message('broken'), null);
+  await page.eval('window.stayed = true');
+
+  // The browser waits a few seconds before it connects again. By then it has
+  // the new session, so this page is never refused.
+  await server.stop();
+  const { bridge, link } = await startUi(t, daemon.pipePath, { port });
+  await page.openTab(await link());
+  await waitFor(() => bridge.current().online);
+  assert.deepEqual(bridge.act('broken', 'start'), { ok: true });
+  assert.equal(bridge.current().actions[0].n, 1); // the same number as the dismissed one
+  await waitFor(() => message('broken').then(text => text === FAILED, () => false));
+  assert.equal(await page.eval('window.stayed'), undefined);
+});
+
 // The server keeps every stream open, but sends nothing on them.
 const muteStreams = t => t.mock.method(http.ServerResponse.prototype, 'write', () => true).mock;
 
