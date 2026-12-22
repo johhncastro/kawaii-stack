@@ -250,6 +250,25 @@ test('an unknown action is refused', () => {
   }
 });
 
+test('a state this version does not know is shown as it is, and allows nothing', () => {
+  for (const state of ['paused', 'constructor', '__proto__', undefined]) {
+    const status = st({ state, note: 'by hand' });
+    const view = viewOf(status);
+    assert.equal(view.label, String(state));
+    assert.equal(view.tone, 'warn');
+    assert.equal(view.healthy, false);
+    assert.equal(view.upSince, null);
+    assert.deepEqual(view.offers, []);
+    assert.deepEqual(view.notes, [{ text: 'by hand', tone: 'warn' }]);
+    assert.match(view.tooltip, /does not know this state.*logs/);
+    for (const action of ACTIONS) {
+      assert.deepEqual(checkAction(status, action, false),
+        { ok: false, reason: `Not possible while its state is "${state}"` });
+    }
+    assert.equal(summarize([view]).tone, 'warn');
+  }
+});
+
 // ---- judging the outcome ----------------------------------------------
 
 const ok = data => ({ ok: true, data });

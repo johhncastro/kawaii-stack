@@ -8,13 +8,32 @@ import { viewOf, summarize, checkAction, judgeReply, judgeState } from './state.
 const ACTION_TIMEOUT_MS = 30 * 60 * 1000; // a build can take minutes
 const LOG_LINES = 200;
 const LINE_MAX = 4000;
+// The daemon skips log events for a client with 256 KB unsent. Half of that
+// leaves room for the lines that are logged while the reply is on its way.
+const TAIL_MAX = 128 * 1024;
 
-const ESCAPES = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/]+[0-~])/g;
-const CONTROLS = /[\x00-\x08\x0a-\x1f\x7f-\x9f]/g; // all but tab
+const ESCAPES = /(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/]+[0-~]|[0-Z\\^-~])/g;
+const CONTROLS = /[\x00-\x08\x0a-\x0c\x0e-\x1f\x7f-\x9f]/g; // all but tab and \r
 
 export function cleanLine(text) {
-  const clean = text.replace(ESCAPES, '').replace(CONTROLS, '');
-  return clean.length > LINE_MAX ? clean.slice(0, LINE_MAX) + ' [cut]' : clean;
+  const plain = text.replace(ESCAPES, '').replace(CONTROLS, '');
+  let end = plain.length;
+  while (plain[end - 1] === '\r') end--;
+  const clean = plain.slice(plain.lastIndexOf('\r', end - 1) + 1, end); // progress output overwrites itself
+  if (clean.length <= LINE_MAX) return clean;
+  return clean.slice(0, LINE_MAX).replace(/[\ud800-\udbff]$/, '') + ' [cut]';
+}
+
+// How many of the last lines the daemon can send within TAIL_MAX, at least one.
+function countThatFits(lines) {
+  let size = 0;
+  let count = 0;
+  while (count < lines.length) {
+    size += JSON.stringify(lines.at(-1 - count)).length + 1;
+    if (size > TAIL_MAX) break;
+    count++;
+  }
+  return Math.max(count, 1);
 }
 
 // Emits 'state' (same object as current()) on every change. Like its client,
@@ -111,15 +130,27 @@ export class Bridge extends EventEmitter {
   // Follows a service's log on its own connection until close() is called.
   // onReset gets the last lines on every (re)connect, onLine each later one.
   openLog(id, { onReset, onLine }) {
+    if (this.client.stopped) return () => {};
     const client = new IpcClient({ pipePath: this.pipePath });
     let live = false; // the tail has arrived, so later lines are new
+    const askTail = count => {
+      client.request('logs.tail', { svc: id, lines: count }, undefined, reply => {
+        if (!client.connected) return; // lost, not refused: the next connect asks again
+        const lines = reply.ok ? reply.data.lines : [];
+        // While a large reply drains the daemon may have skipped new lines, so
+        // start over from a smaller one.
+        const fits = countThatFits(lines);
+        if (fits < lines.length) {
+          askTail(fits);
+          return;
+        }
+        live = true;
+        onReset(lines.map(cleanLine));
+      });
+    };
     client.on('online', () => {
       client.request('logs.follow', { svc: id });
-      client.request('logs.tail', { svc: id, lines: LOG_LINES }, undefined, reply => {
-        if (!client.connected) return; // lost, not refused: the next connect asks again
-        live = true;
-        onReset(reply.ok ? reply.data.lines.map(cleanLine) : []);
-      });
+      askTail(LOG_LINES);
     });
     client.on('log', ({ line }) => {
       // Lines parsed from the same chunk still arrive after close().

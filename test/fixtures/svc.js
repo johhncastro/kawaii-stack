@@ -19,9 +19,10 @@ if (flag('http') !== null) {
 
 if (flag('spam') !== null) {
   const perTick = Number(flag('spam'));
+  const pad = ' '.padEnd(Number(flag('pad')), 'x');
   let n = 0;
   setInterval(() => {
-    for (let i = 0; i < perTick; i++) console.log('line ' + ++n);
+    for (let i = 0; i < perTick; i++) console.log('line ' + ++n + pad);
   }, 10);
 }
 

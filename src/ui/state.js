@@ -52,6 +52,14 @@ const LABELS = {
   },
 };
 
+// For a state from a newer daemon. Allowing nothing is the safe choice.
+const UNKNOWN = {
+  tone: 'warn', face: 'open', allows: [],
+  tooltip: 'This page does not know this state. The logs may say more.',
+};
+
+const lookOf = label => (Object.hasOwn(LABELS, label) ? LABELS[label] : UNKNOWN);
+
 const WEB_HEALTHY_TOOLTIP = 'It answered on its local port. Any answer counts, even an error page, and the public address is not checked. The logs may show more.';
 
 // The daemon's notes about a failed build. They can outlive a later successful
@@ -63,7 +71,7 @@ function labelOf({ state, pid, enabled }) {
   if (state === 'healthy' && !pid) return 'not running';
   if (state === 'backoff') return 'crashed, retrying';
   if (state === 'stopped' && !enabled) return 'disabled';
-  return state;
+  return String(state);
 }
 
 function daemonNote({ state, note, port }) {
@@ -112,7 +120,7 @@ export function viewOf(status, domain = null) {
   const { id, name, type, state, restarts, hasBuild, enabled } = status;
   const pid = status.pid ?? null; // a program that never launched has none
   const label = labelOf(status);
-  const { tone, face, tooltip } = LABELS[label];
+  const { tone, face, tooltip } = lookOf(label);
   const healthy = label === 'healthy';
   const offers = ACTIONS.filter(action => checkAction(status, action, false).ok);
   const confirm = {};
@@ -171,7 +179,7 @@ export function checkAction(status, action, pending) {
   if (status.buildState === 'building') return refuse('A build is running for it');
   if (action === 'build' && !status.hasBuild) return refuse('It has no build step');
   const label = labelOf(status);
-  if (!LABELS[label].allows.includes(action)) return refuse(`Not possible while its state is "${label}"`);
+  if (!lookOf(label).allows.includes(action)) return refuse(`Not possible while its state is "${label}"`);
   // The daemon's own start does not reset its crash counter; restart does.
   return { ok: true, cmd: action === 'start' ? 'restart' : action };
 }

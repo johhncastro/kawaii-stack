@@ -115,15 +115,28 @@ test('ignores a domain that is not a plain host name', t => {
 test('strips colour codes and control characters, keeps tabs', () => {
   assert.equal(cleanLine('\x1b[1;38;5;201mpink\x1b[0m\tand \x1b[2Kplain'), 'pink\tand plain');
   assert.equal(cleanLine('\x1b]0;title\x07a\x1b]8;;http://x\x1b\\b\x1b(Bc'), 'abc');
-  assert.equal(cleanLine('a\x00b\x07c\rd\ne\x7ff\x9bg'), 'abcdefg');
+  assert.equal(cleanLine('a\x00b\x07c\nd\x7fe\x85f'), 'abcdef');
+  assert.equal(cleanLine('\x9b1;31mred\x9b0m'), 'red');
+  assert.equal(cleanLine('\x1b7a\x1b8b\x1bMc\x1b=d\x1b>e\x1bcf'), 'abcdef');
   assert.equal(cleanLine('\x1b]0;never ended'), ']0;never ended');
   assert.equal(cleanLine('caf\u00e9 \u732b <b>&'), 'caf\u00e9 \u732b <b>&');
+});
+
+test('keeps only the last state of a progress line', () => {
+  assert.equal(cleanLine('10%\r50%\r100%'), '100%');
+  assert.equal(cleanLine('10%\r100%\r'), '100%');
+  assert.equal(cleanLine('\r'), '');
+  assert.equal(cleanLine('10%\r100%\r\x1b[K'), '100%');
+  assert.equal(cleanLine(`${'x'.repeat(5000)}\rdone`), 'done');
 });
 
 test('cuts a line over 4000 characters and appends " [cut]"', () => {
   assert.equal(cleanLine('x'.repeat(4000)), 'x'.repeat(4000));
   assert.equal(cleanLine('x'.repeat(4001)), 'x'.repeat(4000) + ' [cut]');
   assert.equal(cleanLine('\x1b[31mx'.repeat(20000)), 'x'.repeat(4000) + ' [cut]');
+  // never through the middle of a character
+  assert.equal(cleanLine('x'.repeat(3998) + '\u{1f431}'.repeat(2)), 'x'.repeat(3998) + '\u{1f431} [cut]');
+  assert.equal(cleanLine('x'.repeat(3999) + '\u{1f431}'), 'x'.repeat(3999) + ' [cut]');
 });
 
 // ---- state ------------------------------------------------------------
@@ -233,6 +246,27 @@ test('restart: working then done, only after the service is healthy again', asyn
   assert.ok(seen.includes('working starting'), seen.join());
   assert.equal(seen.find(s => !s.startsWith('working')), 'done healthy');
   assert.notEqual(view('a').pid, pid);
+});
+
+test('a watched action is judged from a snapshot alone', async t => {
+  const status = (state, pid) => ({ id: 'a', name: 'a', type: 'bot', port: null, state, pid, note: '', enabled: true });
+  const snapshot = (...args) => ({ ev: 'snapshot', services: [status(...args)] });
+  const server = await rawServer(t, (msg, sock) => {
+    if (msg.cmd === 'subscribe') sock.write(lines(snapshot('healthy', 1)));
+    if (msg.cmd === 'restart') {
+      sock.write(lines(snapshot('starting', 2), { id: msg.id, ok: true, data: { result: 'starting' } }));
+    }
+  });
+  const { bridge, states, online, action, result } = makeBridge(t, server.pipePath);
+  await online();
+  for (const [state, phase] of [['healthy', 'done'], ['backoff', 'failed']]) {
+    states.length = 0;
+    assert.equal(bridge.act('a', 'restart').ok, true);
+    await waitFor(() => states.length === 3); // the action, the snapshot, the reply
+    assert.equal(action('a').phase, 'working');
+    server.sockets[0].write(lines(snapshot(state, 2)));
+    assert.equal((await result()).phase, phase);
+  }
 });
 
 test('second restart while one is pending returns 409', async t => {
@@ -379,7 +413,7 @@ test('unknown id gives 404; offline gives 503', async t => {
 
 // ---- logs -------------------------------------------------------------
 
-const numberOf = line => Number(/line (\d+)$/.exec(line)?.[1] ?? NaN);
+const numberOf = line => Number(/line (\d+)( |$)/.exec(line)?.[1] ?? NaN);
 
 // Opens a log view that records what it is given.
 function record(bridge, id) {
@@ -405,6 +439,59 @@ test('no gaps or duplicates on a busy log, 20 opens in a row', async t => {
     const jump = got.findIndex((n, k) => k > 0 && n !== got[k - 1] + 1);
     assert.equal(jump, -1, `open ${i}: ${got[jump - 1]} is followed by ${got[jump]}`);
   }
+});
+
+test('no gaps with long lines on a busy log', async t => {
+  const { bridge } = await setup(t, [svc('a', { args: ['--spam', '5', '--pad', '6000'] })]);
+  for (let i = 0; i < 10; i++) {
+    const log = record(bridge, 'a');
+    await waitFor(() => log.live.length > 50, 30000);
+    log.close();
+    assert.equal(log.resets.length, 1);
+    const got = log.resets[0].concat(log.live).map(numberOf).filter(Number);
+    const jump = got.findIndex((n, k) => k > 0 && n !== got[k - 1] + 1);
+    assert.equal(jump, -1, `open ${i}: ${got[jump - 1]} is followed by ${got[jump]}`);
+  }
+});
+
+test('lines logged while a large tail reply drains are not lost', async t => {
+  // Treats a slow client like the daemon does, and logs right after each reply.
+  const all = [];
+  const asked = [];
+  const write = (sock, count) => {
+    for (let i = 0; i < count; i++) {
+      const line = `line ${all.length + 1} ${'x'.repeat(5000)}`;
+      all.push(line);
+      if (sock && sock.writableLength < 256 * 1024) sock.write(lines({ ev: 'log', svc: 'a', line }));
+    }
+  };
+  write(null, 300);
+  const server = await rawServer(t, (msg, sock) => {
+    if (msg.cmd !== 'logs.tail') return;
+    asked.push(msg.lines);
+    sock.write(lines({ id: msg.id, ok: true, data: { lines: all.slice(-msg.lines) } }));
+    write(sock, 5);
+  });
+  const { bridge } = makeBridge(t, server.pipePath);
+  const log = record(bridge, 'a');
+  await waitFor(() => log.resets.length && numberOf(log.live.at(-1)) === all.length);
+  const got = log.resets[0].concat(log.live).map(numberOf);
+  assert.deepEqual(got, got.map((_, i) => got[0] + i));
+  assert.equal(log.resets.length, 1);
+  assert.ok(log.resets[0].length >= 10, `only ${log.resets[0].length} old lines`);
+  assert.equal(asked[0], 200);
+  assert.equal(server.sockets.length, 2); // the bridge's own, and one for the log
+});
+
+test('one enormous last line still opens the log', async t => {
+  const server = await rawServer(t, (msg, sock) => {
+    if (msg.cmd !== 'logs.tail') return;
+    sock.write(lines({ id: msg.id, ok: true, data: { lines: ['old', 'x'.repeat(300000)].slice(-msg.lines) } }));
+  });
+  const { bridge } = makeBridge(t, server.pipePath);
+  const log = record(bridge, 'a');
+  await waitFor(() => log.resets.length);
+  assert.deepEqual(log.resets, [['x'.repeat(4000) + ' [cut]']]);
 });
 
 test('after a daemon restart the log view resets and continues', async t => {
@@ -470,6 +557,17 @@ test('stop() ends open log views too', async t => {
   const { length } = log.live;
   await sleep(300);
   assert.equal(log.live.length, length);
+});
+
+test('openLog() after stop() opens no connection', async t => {
+  const server = await rawServer(t, () => {});
+  const { bridge } = makeBridge(t, server.pipePath);
+  await waitFor(() => server.sockets.length === 1);
+  bridge.stop();
+  const log = record(bridge, 'a');
+  await sleep(300);
+  assert.equal(server.sockets.length, 1);
+  log.close();
 });
 
 test('an unknown id gives no lines and does not throw', async t => {
