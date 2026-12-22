@@ -331,6 +331,8 @@ test('ticket -> /open -> 303 to / with cookie -> page loads', async t => {
   const opened = await request(ui, `/open?ticket=${await ui.ticket()}`, { cookie: undefined });
   assert.equal(opened.status, 303);
   assert.equal(opened.headers.location, '/');
+  // Another program may have used this address before.
+  assert.equal(opened.headers['clear-site-data'], '"cache", "storage"');
   const [setCookie] = opened.headers['set-cookie'];
   assert.match(setCookie, /^kawaii_session=[0-9a-f]{64}; HttpOnly; SameSite=Strict; Path=\/$/);
   const page = await request(ui, '/', { cookie: setCookie.split(';')[0] });

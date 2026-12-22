@@ -147,7 +147,9 @@ export function createUiServer({ port, uiPipe, bridge, idleMs = 600000, onExit =
     if (!cookie) {
       return reply(res, 403, 'This link was already used or is too old. Open kawaii-stack again from the Start menu.');
     }
-    res.writeHead(303, { Location: '/', 'Set-Cookie': cookie });
+    // Whatever had this port before could have left scripts in the browser that
+    // would now run in our pages.
+    res.writeHead(303, { Location: '/', 'Set-Cookie': cookie, 'Clear-Site-Data': '"cache", "storage"' });
     res.end();
   }
 
