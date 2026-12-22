@@ -1,11 +1,11 @@
 // `stack ui`: finds the UI server or starts it in the background, gets a
-// sign-in ticket over its pipe and opens the window. Only runUi() knows the
-// real port, pipe and paths.
+// sign-in ticket over its pipe and opens the window. Also makes the Start menu
+// shortcut for it. Only runUi() knows the real port and pipe.
 
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -21,10 +21,12 @@ const STOP_MS = 5000;
 const LOST_RACE_MS = 1000;
 const LOG_MAX = 1024 * 1024;
 const LOG_LINES_SHOWN = 20;
+const POWERSHELL_MS = 30000;
 
 const USAGE = `usage:
   stack ui                  open the web UI in its own window
-  stack ui stop             stop the web UI's server (never affects services)`;
+  stack ui stop             stop the web UI's server (never affects services)
+  stack ui --install        add a shortcut for it to the Start menu`;
 
 // The server's reply, or null when there is no server. The log file is only for
 // the error message.
@@ -123,6 +125,61 @@ async function openWindow(url) {
   await once(child, 'spawn');
 }
 
+// Gives what the script prints. It gets its values as environment variables, so
+// that no path can turn into code.
+function runPowerShell(script, values = {}) {
+  const command = `
+    try {
+      $ErrorActionPreference = 'Stop'
+      [Console]::OutputEncoding = [Text.Encoding]::UTF8
+      ${script}
+    } catch {
+      [Console]::Error.Write($_.Exception.GetBaseException().Message)
+      exit 1
+    }`;
+  // The module path of a newer PowerShell would break this one.
+  const env = { ...process.env, PSModulePath: undefined, ...values };
+  return new Promise((resolve, reject) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command],
+      { env, windowsHide: true, timeout: POWERSHELL_MS }, (e, stdout, stderr) => {
+        if (!e) {
+          resolve(stdout.trim());
+          return;
+        }
+        const reason = stderr.trim() || (e.killed ? 'PowerShell took too long.' : `PowerShell did not run (${e.code}).`);
+        reject(new Error(`The shortcut could not be made. ${reason}`));
+      });
+  });
+}
+
+// The user's part of the Start menu.
+export const programsFolder = () => runPowerShell(`
+      $folder = [Environment]::GetFolderPath('Programs')
+      if (-not $folder) { throw 'Windows does not say where the Start menu is.' }
+      [Console]::Write($folder)`);
+
+// Makes the shortcut, or replaces it, and gives its path.
+export async function installShortcut({ folder } = {}) {
+  const file = path.join(folder ?? await programsFolder(), 'kawaii-stack.lnk');
+  // An old one is deleted first, or its other settings would stay.
+  await runPowerShell(`
+      [IO.File]::Delete($env:LINK_FILE)
+      $link = (New-Object -ComObject WScript.Shell).CreateShortcut($env:LINK_FILE)
+      $link.TargetPath = $env:LINK_TARGET
+      $link.Arguments = $env:LINK_ARGUMENTS
+      $link.WorkingDirectory = $env:LINK_FOLDER
+      $link.IconLocation = $env:LINK_ICON
+      $link.Description = 'See and control what this machine hosts'
+      $link.Save()`, {
+    LINK_FILE: file,
+    LINK_TARGET: process.execPath,
+    LINK_ARGUMENTS: `"${path.join(ROOT, 'src', 'cli.js')}" ui --from-shortcut`,
+    LINK_FOLDER: ROOT,
+    LINK_ICON: `${path.join(ROOT, 'src', 'ui', 'kawaii-stack.ico')},0`,
+  });
+  return file;
+}
+
 async function stopUi(ask) {
   if (!await ask(UI_PIPE, 'stop', LOG_FILE)) {
     console.log('The UI server is not running.');
@@ -147,11 +204,14 @@ async function waitForKey() {
 
 // Gives the exit code. Tests replace what would touch the real server.
 export async function runUi(args, deps = {}) {
-  const use = { askUi, openUi, ...deps };
+  const use = { askUi, openUi, installShortcut, ...deps };
   const command = args.join(' ');
   try {
     if (command === 'stop') {
       await stopUi(use.askUi);
+    } else if (command === '--install') {
+      console.log(`Made the shortcut ${await use.installShortcut()}`);
+      console.log(`It opens kawaii-stack from ${ROOT}`);
     } else if (!args.length || command === '--from-shortcut') {
       await use.openUi({
         pipe: UI_PIPE,

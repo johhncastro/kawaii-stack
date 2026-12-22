@@ -22,6 +22,9 @@ window after every reboot (`Desktop\txt\kawaiiscan-setup.txt`).
 | `stack start\|stop\|restart <svc>` | control one service (ids: `cf-kawaiiscan`, `kawaii`, `popbot`, `popular-fyi`, `kat-port`) |
 | `stack build <svc>` | force rebuild kawaii or popbot (restarts it if running) |
 | `stack logs <svc> [-f]` | last 200 log lines, `-f` to follow |
+| `stack ui` | open the web UI in its own window |
+| `stack ui stop` | stop the web UI's server (never affects services) |
+| `stack ui --install` | add a shortcut for the web UI to the Start menu |
 | `stack shutdown` | stop ALL services and exit the daemon (the clean way) |
 | `stack daemon` | run the supervisor in the foreground (what the scheduled task runs) |
 
@@ -39,6 +42,33 @@ too short or narrower than ~75 columns.
 ## Dashboard keys
 
 `↑/↓` select · `r` restart · `s` stop/start · `b` build · `l` logs · `q` quit dashboard (services keep running)
+
+## Web UI
+
+`stack ui` opens a local page that shows every service. It can start, stop,
+restart and build them, and follow their logs. The window is Edge or Chrome
+without tabs, or else a tab in the default browser.
+
+- `stack ui --install` puts **kawaii-stack** in the Start menu. Run it from the
+  normal checkout (`C:\kawaii-stack`): the shortcut points at the copy of the
+  code that made it.
+- It only works on this machine. A bookmark does not work: `stack ui` and the
+  shortcut start the server if needed, and sign the window in.
+- The server is its own process, so the services do not notice when it stops or
+  crashes. It exits by itself 10 minutes after the last window closes, and
+  writes its own log to `logs\ui.log`.
+- It listens on port 7700, on `127.0.0.1` and `[::1]` only, and hands out
+  sign-in tickets on the named pipe `\\.\pipe\kawaii-stack-ui`.
+
+**What `healthy` means.** A web app answered on its local port. Any answer
+counts, even an error page, and the public address is not checked. A tunnel or
+bot was started and is still running. The daemon does not know whether it is
+connected to Cloudflare or Discord. If in doubt, look at the logs.
+
+**Links to the live sites.** Give a site in `services.json` an optional
+`"domain": "my-site.example"` (no `https://`), and its row shows that name as a
+link. Without it the row shows `name` and no link. The daemon ignores this field,
+so it needs no restart. Run `stack ui stop`, then `stack ui`, to see the change.
 
 ## How it works
 

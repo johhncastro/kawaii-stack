@@ -4,6 +4,7 @@
 //   stack start|stop|restart|build <svc>
 //   stack logs <svc> [-f]
 //   stack ui [stop]       open the web UI, or stop its server
+//   stack ui --install    add a shortcut for it to the Start menu
 //   stack daemon [config] run the supervisor in the foreground (Scheduled Task target)
 //   stack shutdown        stop all services and exit the daemon
 
@@ -96,6 +97,7 @@ usage:
   stack logs <svc> [-f]     show last 200 log lines (-f to follow)
   stack ui                  open the web UI in its own window
   stack ui stop             stop the web UI's server (never affects services)
+  stack ui --install        add a shortcut for it to the Start menu
   stack shutdown            stop ALL services and exit the daemon
   stack daemon              run the supervisor in the foreground
   stack help                this text`);

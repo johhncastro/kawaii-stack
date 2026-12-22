@@ -361,9 +361,9 @@ test('stop fails when the server goes on answering, or may not be reached', asyn
 test('anything else prints usage and returns 1', async t => {
   const lines = captureOutput(t);
   const never = async () => assert.fail('should not be called');
-  for (const args of [['start'], ['--help'], ['stop', 'now'], ['--from-shortcut', 'x'], ['']]) {
+  for (const args of [['start'], ['--help'], ['stop', 'now'], ['--from-shortcut', 'x'], ['--install', 'x'], ['']]) {
     lines.length = 0;
-    assert.equal(await runUi(args, { openUi: never, askUi: never }), 1, args.join(' '));
-    assert.match(lines.join('\n'), /^usage:\n  stack ui .*\n  stack ui stop /);
+    assert.equal(await runUi(args, { openUi: never, askUi: never, installShortcut: never }), 1, args.join(' '));
+    assert.match(lines.join('\n'), /^usage:\n  stack ui .*\n  stack ui stop .*\n  stack ui --install /);
   }
 });
