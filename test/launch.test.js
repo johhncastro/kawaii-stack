@@ -291,7 +291,9 @@ test('browserCommand prefers Edge, then Chrome, then the default browser', () =>
   const chrome = browserCommand(url, having('chrome.exe'));
   assert.match(chrome.file, /^[A-Z]:\\.*\\Google\\Chrome\\Application\\chrome\.exe$/i);
   assert.ok(chrome.args.includes(`--app=${url}`));
-  assert.deepEqual(browserCommand(url, () => false), { file: 'rundll32.exe', args: ['url.dll,FileProtocolHandler', url] });
+  assert.deepEqual(browserCommand(url, () => false), {
+    file: path.join(process.env.SystemRoot, 'System32', 'rundll32.exe'), args: ['url.dll,FileProtocolHandler', url],
+  });
 });
 
 // ---- runUi ------------------------------------------------------------

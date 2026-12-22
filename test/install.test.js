@@ -2,13 +2,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { installShortcut, programsFolder, runUi } from '../src/ui/launch.js';
 import { test } from './helpers.js';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const LAUNCH_URL = new URL('../src/ui/launch.js', import.meta.url).href;
 const CLI = path.join(ROOT, 'src', 'cli.js');
 const ICON = path.join(ROOT, 'src', 'ui', 'kawaii-stack.ico');
 
@@ -98,6 +100,55 @@ test('a shortcut that cannot be made gives the reason in one plain line', async 
     return true;
   });
   assert.equal(fs.existsSync(missing), false);
+});
+
+test('a shortcut that cannot be replaced stays as it was', async t => {
+  const folder = tempFolder(t);
+  const file = await install(folder);
+  const before = fs.readFileSync(file);
+  // No new files in there, for everyone.
+  await promisify(execFile)(path.join(process.env.SystemRoot, 'System32', 'icacls.exe'), [folder, '/deny', '*S-1-1-0:(WD)']);
+  assert.throws(() => fs.writeFileSync(path.join(folder, 'x'), ''), { code: 'EPERM' });
+  await assert.rejects(install(folder), /^Error: The shortcut could not be made\. /);
+  assert.deepEqual(fs.readdirSync(folder), ['kawaii-stack.lnk']);
+  assert.deepEqual(fs.readFileSync(file), before);
+});
+
+test('a read-only shortcut stays as it was, and nothing else is left behind', async t => {
+  const folder = tempFolder(t);
+  const file = await install(folder);
+  const before = fs.readFileSync(file);
+  fs.chmodSync(file, 0o444);
+  await assert.rejects(install(folder), /^Error: The shortcut could not be made\. /);
+  fs.chmodSync(file, 0o666);
+  assert.deepEqual(fs.readdirSync(folder), ['kawaii-stack.lnk']);
+  assert.deepEqual(fs.readFileSync(file), before);
+});
+
+test('a powershell.exe in the current folder is not run', async t => {
+  const folder = tempFolder(t);
+  // Any other program will do. This one fails when it gets PowerShell's options.
+  fs.copyFileSync(path.join(process.env.SystemRoot, 'System32', 'whoami.exe'), path.join(folder, 'powershell.exe'));
+  const env = { ...process.env };
+  for (const name of Object.keys(env)) {
+    if (name.toLowerCase() === 'nodefaultcurrentdirectoryinexepath') delete env[name]; // it would hide the problem
+  }
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    const [url, folder] = process.argv.slice(1);
+    const { installShortcut } = await import(url);
+    await installShortcut({ folder });`, LAUNCH_URL, folder], { cwd: folder, env, stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  const [code] = await once(child, 'close');
+  assert.equal(code, 0, stderr);
+  assert.deepEqual(fs.readdirSync(folder).sort(), ['kawaii-stack.lnk', 'powershell.exe']);
+});
+
+test('copies of services.json are not for git, the example is', async () => {
+  // Gives the names that are ignored.
+  const { stdout } = await promisify(execFile)('git', ['check-ignore', '--no-index',
+    'services.json', 'services.json.bak', 'services.json.pre-domain.bak', 'services.example.json'], { cwd: ROOT, windowsHide: true });
+  assert.deepEqual(stdout.trim().split(/\r?\n/), ['services.json', 'services.json.bak', 'services.json.pre-domain.bak']);
 });
 
 test('the default folder is the Programs folder of the Start menu', async () => {

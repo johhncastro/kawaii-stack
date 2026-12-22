@@ -14,6 +14,9 @@ import { HOSTNAME, PORT, UI_PIPE } from './server.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const LOG_FILE = path.join(ROOT, 'logs', 'ui.log');
+// With only a name, Windows would first look in the current folder.
+const SYSTEM32 = path.join(process.env.SystemRoot, 'System32');
+const POWERSHELL = path.join(SYSTEM32, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
 const ASK_EVERY_MS = 100;
 const ANSWER_MS = 5000;
@@ -115,7 +118,7 @@ export function browserCommand(url, exists = fs.existsSync) {
     .flatMap(program => folders.map(folder => path.join(folder, program)))
     .find(candidate => exists(candidate));
   if (file) return { file, args: [`--app=${url}`] };
-  return { file: 'rundll32.exe', args: ['url.dll,FileProtocolHandler', url] };
+  return { file: path.join(SYSTEM32, 'rundll32.exe'), args: ['url.dll,FileProtocolHandler', url] };
 }
 
 async function openWindow(url) {
@@ -140,7 +143,7 @@ function runPowerShell(script, values = {}) {
   // The module path of a newer PowerShell would break this one.
   const env = { ...process.env, PSModulePath: undefined, ...values };
   return new Promise((resolve, reject) => {
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command],
+    execFile(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', command],
       { env, windowsHide: true, timeout: POWERSHELL_MS }, (e, stdout, stderr) => {
         if (!e) {
           resolve(stdout.trim());
@@ -160,18 +163,30 @@ export const programsFolder = () => runPowerShell(`
 
 // Makes the shortcut, or replaces it, and gives its path.
 export async function installShortcut({ folder } = {}) {
-  const file = path.join(folder ?? await programsFolder(), 'kawaii-stack.lnk');
-  // An old one is deleted first, or its other settings would stay.
+  const programs = folder ?? await programsFolder();
+  const file = path.join(programs, 'kawaii-stack.lnk');
+  // It is made under another name first. So an old one stays if that fails, and
+  // none of its other settings stay if it works.
   await runPowerShell(`
-      [IO.File]::Delete($env:LINK_FILE)
-      $link = (New-Object -ComObject WScript.Shell).CreateShortcut($env:LINK_FILE)
+      [IO.File]::Delete($env:LINK_NEW)
+      $link = (New-Object -ComObject WScript.Shell).CreateShortcut($env:LINK_NEW)
       $link.TargetPath = $env:LINK_TARGET
       $link.Arguments = $env:LINK_ARGUMENTS
       $link.WorkingDirectory = $env:LINK_FOLDER
       $link.IconLocation = $env:LINK_ICON
       $link.Description = 'See and control what this machine hosts'
-      $link.Save()`, {
+      $link.Save()
+      try {
+        if ([IO.File]::Exists($env:LINK_FILE)) {
+          [IO.File]::Replace($env:LINK_NEW, $env:LINK_FILE, [NullString]::Value)
+        } else {
+          [IO.File]::Move($env:LINK_NEW, $env:LINK_FILE)
+        }
+      } finally {
+        [IO.File]::Delete($env:LINK_NEW)
+      }`, {
     LINK_FILE: file,
+    LINK_NEW: path.join(programs, 'kawaii-stack (new).lnk'),
     LINK_TARGET: process.execPath,
     LINK_ARGUMENTS: `"${path.join(ROOT, 'src', 'cli.js')}" ui --from-shortcut`,
     LINK_FOLDER: ROOT,

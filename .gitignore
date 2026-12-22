@@ -8,5 +8,6 @@ node_modules/
 Thumbs.db
 *.log
 
-# machine-specific service config (copy services.example.json -> services.json)
-services.json
+# machine-specific service config (copy services.example.json -> services.json),
+# and any backup of it
+services.json*
