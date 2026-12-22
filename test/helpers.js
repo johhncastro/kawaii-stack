@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import nodeTest from 'node:test';
 import { fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +12,31 @@ import { PIPE_PATH } from '../src/protocol.js';
 
 const DAEMON_JS = fileURLToPath(new URL('./fixtures/daemon.js', import.meta.url));
 const SVC_JS = fileURLToPath(new URL('./fixtures/svc.js', import.meta.url));
+
+const TEST_MS = 180000;
+const DAEMON_START_MS = 30000;
+
+// node:test, but every t.after() function runs, the last one first. Its own
+// t.after() skips the rest when one throws, and what those would have stopped
+// keeps the process alive. The time limit is for a test that hangs.
+export function test(name, ...rest) {
+  const fn = rest.pop();
+  return nodeTest(name, { timeout: TEST_MS, ...rest[0] }, t => {
+    const cleanups = [];
+    let over = false;
+    t.after(async () => {
+      over = true;
+      const errors = [];
+      while (cleanups.length) {
+        try { await cleanups.pop()(); } catch (e) { errors.push(e); }
+      }
+      if (errors.length) throw errors[0];
+    });
+    // A test that ran out of time goes on, and may still start something.
+    t.after = cleanup => (over ? cleanup() : cleanups.push(cleanup));
+    return fn(t);
+  });
+}
 
 export const uniquePipe = () => `\\\\.\\pipe\\kawaii-stack-test-${process.pid}-${randomUUID()}`;
 
@@ -65,6 +91,7 @@ export async function startDaemon(services, { pipePath = uniquePipe() } = {}) {
   child.stderr.on('data', chunk => { stderr += chunk; });
   const exited = new Promise(resolve => child.once('close', resolve));
 
+  const late = setTimeout(() => child.kill(), DAEMON_START_MS);
   try {
     await new Promise((resolve, reject) => {
       child.once('message', resolve); // the only message it sends is 'ready'
@@ -74,6 +101,8 @@ export async function startDaemon(services, { pipePath = uniquePipe() } = {}) {
   } catch (e) {
     removeDir();
     throw e;
+  } finally {
+    clearTimeout(late);
   }
 
   // Kills only the forked fixture, by its own handle.

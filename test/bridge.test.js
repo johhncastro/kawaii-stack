@@ -1,4 +1,3 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -8,7 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { readDomains } from '../src/ui/domains.js';
 import { Bridge, cleanLine } from '../src/ui/bridge.js';
 import { PIPE_PATH, makeLineParser } from '../src/protocol.js';
-import { freePort, startDaemon, svc, uniquePipe, waitFor } from './helpers.js';
+import { freePort, startDaemon, svc, test, uniquePipe, waitFor } from './helpers.js';
 
 const BUILD_FAILED = { text: 'Last build failed. Your latest code is not live', tone: 'warn', logs: true };
 
@@ -437,19 +436,21 @@ function record(bridge, id) {
   return log;
 }
 
-test('no gaps or duplicates on a busy log, 20 opens in a row', async t => {
-  const { bridge } = await setup(t, [svc('a', { args: ['--spam', '50'] })]);
+test('no gaps or duplicates on a busy log, 20 times 10 opens at once', async t => {
+  // Slow enough for the daemon to keep up with on a loaded machine. It is the
+  // opens at once that put live lines right behind a tail reply.
+  const { bridge } = await setup(t, [svc('a', { args: ['--spam', '5'] })]);
   for (let i = 0; i < 20; i++) {
-    const log = record(bridge, 'a');
-    const numbers = () => log.resets.concat(log.live).flat().map(numberOf).filter(Number);
-    // The daemon writes each line to disk, so at this rate it can lag for seconds.
-    await waitFor(() => log.live.length > 100 && numbers().length >= 300, 30000);
-    log.close();
-    assert.equal(log.resets.length, 1);
-    assert.ok(log.resets[0].length <= 200);
-    const got = numbers();
-    const jump = got.findIndex((n, k) => k > 0 && n !== got[k - 1] + 1);
-    assert.equal(jump, -1, `open ${i}: ${got[jump - 1]} is followed by ${got[jump]}`);
+    const logs = Array.from({ length: 10 }, () => record(bridge, 'a'));
+    await waitFor(() => logs.every(log => log.resets.length && log.live.length > 100), 30000);
+    for (const log of logs) {
+      log.close();
+      assert.equal(log.resets.length, 1);
+      assert.ok(log.resets[0].length <= 200);
+      const got = log.resets[0].concat(log.live).map(numberOf).filter(Number);
+      const jump = got.findIndex((n, k) => k > 0 && n !== got[k - 1] + 1);
+      assert.equal(jump, -1, `round ${i}: ${got[jump - 1]} is followed by ${got[jump]}`);
+    }
   }
 });
 

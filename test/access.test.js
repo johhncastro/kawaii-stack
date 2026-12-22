@@ -1,6 +1,6 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAccess } from '../src/ui/access.js';
+import { test } from './helpers.js';
 
 const HOST = 'kawaii-stack.localhost:7700';
 const ORIGIN = 'http://kawaii-stack.localhost:7700';

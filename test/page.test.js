@@ -1,13 +1,13 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createUiServer, HOSTNAME, PORT, UI_PIPE } from '../src/ui/server.js';
 import { Bridge } from '../src/ui/bridge.js';
 import { askUi } from '../src/ui/launch.js';
 import { PIPE_PATH } from '../src/protocol.js';
-import { freePort, startDaemon, svc, uniquePipe, waitFor } from './helpers.js';
+import { freePort, startDaemon, svc, test, uniquePipe, waitFor } from './helpers.js';
 import { edgeMissing, openPage } from './cdp.js';
 
 const PUBLIC = new URL('../src/ui/public/', import.meta.url);
@@ -91,6 +91,29 @@ async function open(t, services, { domains = {}, ...size } = {}) {
 const textOf = (page, selector) => page.eval(`document.querySelector(${JSON.stringify(selector)}).textContent`);
 const idsIn = (page, selector) => page.eval(`[...document.querySelectorAll('${selector} .row')].map(row => row.dataset.id)`);
 
+// The visible texts that are cut off by, or stick out of, an element they are in.
+const textOutsideItsBox = page => page.eval(`{
+  const texts = document.createTreeWalker(document.querySelector('main'), NodeFilter.SHOW_TEXT);
+  const outside = [];
+  while (texts.nextNode()) {
+    const { currentNode: text } = texts;
+    if (!text.textContent.trim() || !text.parentNode.checkVisibility() || text.parentNode.closest('.announce, .unseen')) continue;
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    const { left, right } = range.getBoundingClientRect();
+    for (let el = text.parentNode; el !== document.body; el = el.parentNode) {
+      if (getComputedStyle(el).display === 'contents') continue;
+      const box = el.getBoundingClientRect();
+      if (left < box.left - 1 || right > box.right + 1) {
+        outside.push(text.textContent);
+        break;
+      }
+    }
+  }
+  outside;
+}`);
+const focused = page => page.eval('[document.activeElement.closest(".row")?.dataset.id, document.activeElement.textContent]');
+
 // ---- tests ------------------------------------------------------------
 
 test('source files avoid unsafe DOM calls', () => {
@@ -165,7 +188,7 @@ browserTest('row buttons per state', async t => {
     ['builds', 'building', ['Restart (off)', 'Logs']],
     ['fine', 'healthy', ['Restart', 'Logs']],
     ['broken', 'failed', ['Start', 'Logs']],
-    ['retry', 'crashed, retrying', ['Restart', 'Stop']],
+    ['retry', 'crashed, retrying', ['Restart', 'Stop', 'Logs']],
     ['slow', 'starting', ['Restart (off)', 'Logs']],
     ['off', 'disabled', ['Start', 'Logs']],
   ]) {
@@ -202,6 +225,18 @@ browserTest('Logs and a click on the row open the service page; other clicks do 
   await inRow('a/b', 'row.querySelector(".ask p").click()');
   await click('a/b', 'Cancel');
   assert.equal(await opened(), '');
+});
+
+browserTest('selecting text in a row does not open the service page', async t => {
+  const { page, label, inRow } = await open(t, [site('shop', 4101)]);
+  await label('shop', 'healthy');
+  const { left, right, y } = await inRow('shop', `(({ left, right, top, height }) => ({ left, right, y: top + height / 2 }))(
+    (range => { range.selectNodeContents(row.querySelector('.id')); return range; })(document.createRange()).getBoundingClientRect())`);
+  await page.drag(left + 1, y, right - 1, y);
+  assert.match(await page.eval('getSelection().toString()'), /ort 410/);
+  assert.equal(await page.eval('location.hash'), '');
+  await page.click(left + 5, y); // a click still does, also on the selected text
+  assert.equal(await page.eval('location.hash'), '#/shop');
 });
 
 browserTest('site title links to https://<domain>; without a domain it is plain text', async t => {
@@ -414,7 +449,7 @@ browserTest('no tunnel: no pipe is drawn; unknown type appears under "Other"', a
 
 browserTest('at 480 px wide, document.scrollingElement.scrollWidth <= 480', async t => {
   const long = 'a-very-long-service-name-without-any-spaces-'.repeat(3) + 'x';
-  const { page, label, click, message } = await open(t, [
+  const { page, inRow, label, click, message } = await open(t, [
     tunnel(), site('shop', 4101, { build: build('exit 1') }), site(long, 4102, crashed), svc('robot', retrying),
   ], { width: 480 });
   await label('shop', 'healthy');
@@ -425,10 +460,11 @@ browserTest('at 480 px wide, document.scrollingElement.scrollWidth <= 480', asyn
   const check = async what => {
     assert.equal(await page.eval('innerWidth'), 480);
     assert.ok(await page.eval('document.scrollingElement.scrollWidth') <= 480, what);
-    // Nothing is cut off either: every element is inside the window and its own box.
+    // Nothing is cut off either: every element is inside the window.
     assert.deepEqual(await page.eval(`[...document.querySelectorAll('main *')].filter(el => el.checkVisibility())
       .filter(el => el.getBoundingClientRect().right > 480 || el.getBoundingClientRect().left < 0)
       .map(el => el.outerHTML.slice(0, 80))`), [], what);
+    assert.deepEqual(await textOutsideItsBox(page), [], what);
   };
   await check('rows');
   // State, uptime and buttons are below the name.
@@ -437,6 +473,30 @@ browserTest('at 480 px wide, document.scrollingElement.scrollWidth <= 480', asyn
   for (const [id, action] of [['cf-main', 'Restart'], ['shop', 'Restart'], ['robot', 'Stop']]) {
     await click(id, action);
     await check(`${action} ${id}`);
+  }
+  // The check does see text that is cut off.
+  await inRow('shop', '["white-space", "overflow", "width"].forEach((name, i) => row.querySelector(".name").style.setProperty(name, ["nowrap", "hidden", "20px"][i]))');
+  assert.deepEqual(await textOutsideItsBox(page), ['shop']);
+});
+
+browserTest('the three buttons of a crashed service stay on one line, clear of the text', async t => {
+  for (const width of [480, 720, 1160]) {
+    const { page, label, inRow } = await open(t, [tunnel(retrying), svc('robot', retrying)], { width });
+    for (const id of ['cf-main', 'robot']) {
+      await label(id, 'crashed, retrying');
+      const { boxes, state, line } = await inRow(id, `(box => ({
+        boxes: [...row.querySelectorAll('.acts button')].map(box), state: box(row.querySelector('.state')), line: box(row.querySelector('.line')),
+      }))(el => { const { left, right, top, bottom } = el.getBoundingClientRect(); return { left, right, top, bottom }; })`);
+      const what = `${id} at ${width}`;
+      assert.equal(boxes.length, 3);
+      assert.equal(new Set(boxes.map(({ top }) => top)).size, 1, what);
+      assert.ok(boxes.every(({ top, bottom }) => bottom - top < 45), what); // one line of text each
+      assert.ok(state.bottom - state.top < 30, what);
+      assert.ok(boxes[2].right <= line.right && boxes[0].left >= line.left, what);
+      assert.ok(boxes[0].left >= state.right || boxes[0].top >= state.bottom, what);
+    }
+    assert.deepEqual(await textOutsideItsBox(page), [], width);
+    await page.close();
   }
 });
 
@@ -478,13 +538,68 @@ browserTest('an update does not close an open prompt or move focus', async t => 
   assert.equal(await page.eval('focused === document.activeElement'), true);
 });
 
-browserTest('a prompt closes when its action is no longer possible', async t => {
+browserTest('a prompt closes when its action is no longer possible, and the focus goes to Logs', async t => {
   const { page, bridge, label, click } = await open(t, [svc('a')]);
   await label('a', 'healthy');
   await click('a', 'Restart');
+  assert.deepEqual(await focused(page), ['a', 'Cancel']);
   bridge.act('a', 'stop'); // from another window
   await label('a', 'stopped');
   assert.equal(await page.eval('document.querySelector(".ask")'), null);
+  assert.deepEqual(await focused(page), ['a', 'Logs']);
+});
+
+browserTest('the focus goes to Logs after confirming, and when its button goes away or off', async t => {
+  const { page, bridge, acts, inRow, label, click, message } = await open(t, [svc('a'), svc('broken', crashed)]);
+  await label('a', 'healthy');
+  await inRow('a', 'row.querySelector(".acts button").focus()');
+  await page.press('Enter');
+  await inRow('a', '[...row.querySelectorAll(".ask button")].find(button => button.textContent === "Restart a").focus()');
+  await page.press('Enter');
+  assert.deepEqual(await focused(page), ['a', 'Logs']);
+  await waitFor(() => bridge.current().actions[0]?.phase === 'done');
+  await label('a', 'healthy');
+  assert.deepEqual(await focused(page), ['a', 'Logs']);
+
+  // Restart turns into Start, which would act at once.
+  await inRow('a', 'row.querySelector(".acts button").focus()');
+  assert.deepEqual(await focused(page), ['a', 'Restart']);
+  bridge.act('a', 'stop');
+  await label('a', 'stopped');
+  assert.deepEqual(await focused(page), ['a', 'Logs']);
+
+  await label('broken', 'failed');
+  await click('broken', 'Start');
+  await waitFor(() => message('broken'));
+  await inRow('broken', '[...row.querySelectorAll(".message button")].find(button => button.checkVisibility()).focus()');
+  await page.press('Enter');
+  assert.deepEqual(await focused(page), ['broken', 'Logs']);
+  assert.deepEqual(acts.map(act => act.join()), ['a,restart', 'a,stop', 'broken,start']);
+});
+
+browserTest('a change of the service order does not move the focus', async t => {
+  const { page, bridge, inRow, label } = await open(t, [svc('a'), svc('b'), svc('c')]);
+  for (const id of ['a', 'b', 'c']) await label(id, 'healthy');
+  for (const id of ['c', 'a']) { // the one that moves to the front
+    await inRow(id, 'row.querySelector(".acts button").focus()');
+    const order = [...bridge.statuses].reverse();
+    bridge.statuses = new Map(order);
+    bridge.emit('state', bridge.current());
+    await waitFor(async () => (await idsIn(page, '.bots')).join() === order.map(([key]) => key).join());
+    assert.deepEqual(await focused(page), [id, 'Restart']);
+  }
+});
+
+browserTest('a screenshot is as wide as the window, also when the page scrolls', async t => {
+  const { page } = await open(t, [svc('a'), svc('b')], { height: 200 });
+  const { clientWidth, innerWidth } = await page.eval('({ clientWidth: document.documentElement.clientWidth, innerWidth })');
+  assert.ok(clientWidth < innerWidth, 'the page does not scroll');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kawaii-stack-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  await page.screenshot(path.join(dir, 'page.png'));
+  const png = fs.readFileSync(path.join(dir, 'page.png'));
+  assert.equal(png.readUInt32BE(16), 2 * 1160); // the width in its header
+  assert.equal(await page.eval('document.documentElement.clientWidth'), clientWidth);
 });
 
 browserTest('the terminal cat smiles when all is well, and blinks', async t => {

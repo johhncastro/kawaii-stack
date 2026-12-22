@@ -1,4 +1,3 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
@@ -8,7 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { createUiServer, HOSTNAME, PORT, UI_PIPE } from '../src/ui/server.js';
 import { Bridge } from '../src/ui/bridge.js';
 import { PIPE_PATH, makeLineParser } from '../src/protocol.js';
-import { freePort, startDaemon, svc, uniquePipe, waitFor } from './helpers.js';
+import { freePort, startDaemon, svc, test, uniquePipe, waitFor } from './helpers.js';
 
 const SECURITY_HEADERS = {
   'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",

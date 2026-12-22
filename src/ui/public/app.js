@@ -7,7 +7,7 @@ import { renderMain, serviceHash } from './render.js';
 const root = document.getElementById('page');
 const announcer = document.getElementById('announce');
 
-const ui = { prompt: null, dismissed: new Set(), refused: new Map() };
+const ui = { prompt: null, returnTo: 'logs', dismissed: new Set(), refused: new Map() };
 let state = null; // the server's latest
 
 const viewOf = id => state.services.find(view => view.id === id);
@@ -25,13 +25,19 @@ function onState(next) {
     .filter(({ id, phase }) => phase !== 'working' && actionOf(state, id)?.phase === 'working')
     .map(({ id, action, phase, message }) => [id, phase === 'done' ? `${action} done` : message]);
   state = next;
-  if (ui.prompt && !viewOf(ui.prompt.id)?.confirm[ui.prompt.action]) ui.prompt = null;
+  if (ui.prompt && !viewOf(ui.prompt.id)?.confirm[ui.prompt.action]) closePrompt();
   render();
   if (results.length) announce(results);
 }
 
 function announce(results) {
   announcer.textContent = results.map(([id, text]) => `${viewOf(id)?.title ?? id}: ${text}`).join('. ');
+}
+
+// The focus goes to Logs, because it is always there and does nothing by itself.
+function closePrompt(returnTo = 'logs') {
+  ui.prompt = null;
+  ui.returnTo = returnTo;
 }
 
 // ---- actions ----------------------------------------------------------
@@ -44,12 +50,12 @@ const handlers = {
   },
   confirm() {
     const { id, action } = ui.prompt;
-    ui.prompt = null;
+    closePrompt();
     send(id, action);
     render();
   },
   cancel() {
-    ui.prompt = null;
+    closePrompt(ui.prompt.action);
     render();
   },
   dismiss(id, n) {

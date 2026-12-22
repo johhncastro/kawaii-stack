@@ -1,10 +1,9 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { IpcClient } from '../src/tui/ipc-client.js';
 import { PIPE_PATH, makeLineParser } from '../src/protocol.js';
-import { startDaemon, svc, uniquePipe, waitFor } from './helpers.js';
+import { startDaemon, svc, test, uniquePipe, waitFor } from './helpers.js';
 
 // Every client is made here: throws before anything can dial the live daemon.
 function makeClient(t, pipePath) {

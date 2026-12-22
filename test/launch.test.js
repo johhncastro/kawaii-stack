@@ -1,4 +1,3 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -11,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { askUi, browserCommand, openUi, runUi } from '../src/ui/launch.js';
 import { HOSTNAME, PORT, UI_PIPE } from '../src/ui/server.js';
 import { isAlive } from '../src/treekill.js';
-import { freePort, uniquePipe, waitFor } from './helpers.js';
+import { freePort, test, uniquePipe, waitFor } from './helpers.js';
 
 const UI_JS = fileURLToPath(new URL('./fixtures/ui.js', import.meta.url));
 const LAUNCH_URL = new URL('../src/ui/launch.js', import.meta.url).href;
@@ -100,8 +99,9 @@ function captureOutput(t) {
 }
 
 // Runs code that uses launch.js in a process of its own.
-function runScript(code, ...args) {
+function runScript(t, code, ...args) {
   const child = spawn(process.execPath, ['--input-type=module', '-e', code, LAUNCH_URL, ...args]);
+  t.after(() => child.kill());
   const run = { child, output: '', exited: once(child, 'close') };
   for (const stream of [child.stdout, child.stderr]) {
     stream.setEncoding('utf8');
@@ -158,7 +158,7 @@ test('server already running: no new process, window opened with a valid ticket'
 test('the launching process ends, and its server goes on', async t => {
   const ui = await retryIfTaken(async () => {
     const attempt = await setup(t);
-    const run = runScript(`
+    const run = runScript(t, `
       const [url, options] = process.argv.slice(1);
       const { openUi } = await import(url);
       await openUi({ ...JSON.parse(options), openWindow: url => console.log(url) });
@@ -287,11 +287,10 @@ test('a failed open prints the reason and returns 1', async t => {
 });
 
 test('--from-shortcut waits for a key after a failure, so the reason can be read', async t => {
-  const run = runScript(`
+  const run = runScript(t, `
     const { runUi } = await import(process.argv[1]);
     process.exitCode = await runUi(['--from-shortcut'], { openUi: async () => { throw new Error('the reason'); } });
   `);
-  t.after(() => run.child.kill());
   await waitFor(() => /the reason[^]*Press any key/.test(run.output));
   await new Promise(resolve => setTimeout(resolve, 500));
   assert.equal(run.child.exitCode, null);

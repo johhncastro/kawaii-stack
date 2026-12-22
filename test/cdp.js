@@ -110,32 +110,53 @@ export async function openPage(url, { width = 1160, height = 860 } = {}) {
       await call('Input.dispatchKeyEvent', { type: 'keyUp', key, ...codes });
     }
 
-    // With the real mouse, so the second click lands on whatever is there by then.
+    // The real mouse: it acts on whatever is at that place by then.
+    const mouse = (type, x, y, clickCount = 1) => call('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount });
+
+    async function click(x, y, clickCount = 1) {
+      await mouse('mousePressed', x, y, clickCount);
+      await mouse('mouseReleased', x, y, clickCount);
+    }
+
     async function doubleClick(x, y) {
-      for (const clickCount of [1, 2]) {
-        if (clickCount === 2) await sleep(100);
-        for (const type of ['mousePressed', 'mouseReleased']) {
-          await call('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount });
-        }
-      }
+      await click(x, y);
+      await sleep(100);
+      await click(x, y, 2);
+    }
+
+    async function drag(x, y, toX, toY) {
+      await mouse('mousePressed', x, y);
+      await mouse('mouseMoved', toX, toY);
+      await mouse('mouseReleased', toX, toY);
+    }
+
+    // Edge will not make a window this narrow.
+    const setHeight = value => call('Emulation.setDeviceMetricsOverride', { width, height: value, deviceScaleFactor: 1, mobile: false });
+
+    async function showScrollbars(shown) {
+      await call('Emulation.setScrollbarsHidden', { hidden: !shown });
+      await setHeight(height + 1); // only a new size makes room for them, or takes it back
+      await setHeight(height);
     }
 
     // The whole page, at 2x.
     async function screenshot(file) {
       await call('Page.bringToFront'); // a tab in the background is never drawn
+      await showScrollbars(false); // they would cut off their own width
       const { cssContentSize } = await call('Page.getLayoutMetrics');
       const { data } = await call('Page.captureScreenshot',
         { captureBeyondViewport: true, clip: { ...cssContentSize, scale: 2 } });
+      await showScrollbars(true);
       fs.writeFileSync(file, Buffer.from(data, 'base64'));
     }
 
-    // Edge will not make a window this narrow, and only one tab has the focus.
-    await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+    await setHeight(height);
+    // Otherwise only one tab has the focus.
     await call('Emulation.setFocusEmulationEnabled', { enabled: true });
     const { errorText } = await call('Page.navigate', { url: tabUrl });
     if (errorText) throw new Error(`cannot open ${tabUrl}: ${errorText}`);
     await waitFor(() => evaluate('location.href !== "about:blank" && document.readyState === "complete"'));
-    return { eval: evaluate, press, doubleClick, screenshot, openTab, close };
+    return { eval: evaluate, press, click, doubleClick, drag, screenshot, openTab, close };
   }
 
   try {

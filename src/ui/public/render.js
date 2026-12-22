@@ -35,6 +35,12 @@ function setText(el, text) {
   if (el.textContent !== text) el.textContent = text;
 }
 
+// Whether the focus was in there and is no longer on something that works.
+const lostFocus = (hadFocus, el) => {
+  const active = document.activeElement;
+  return hadFocus && !(el.contains(active) && !active.disabled && active.checkVisibility());
+};
+
 function fmtUptime(since) {
   let s = Math.max(0, Math.floor((Date.now() - since) / 1000));
   const d = Math.floor(s / 86400); s %= 86400;
@@ -52,6 +58,33 @@ function catColor(view, color) {
 }
 
 const isWorking = (state, id) => state.actions.some(a => a.id === id && a.phase === 'working');
+
+// Each action has a button of its own, so that a focused one never turns into
+// another. `names` is their order; update() gets the ones to show.
+function makeActs(names, onClick) {
+  const buttons = new Map(names.map(name =>
+    [name, makeButton({ start: 'main', stop: 'stop' }[name] ?? '', () => onClick(name), VERBS[name])]));
+  const el = make('div', 'acts');
+  return {
+    el,
+    update(shown, isOff) {
+      let next = null;
+      for (const name of [...names].reverse()) {
+        const button = buttons.get(name);
+        if (!shown.includes(name)) {
+          button.remove();
+          continue;
+        }
+        if (button.parentNode !== el) el.insertBefore(button, next);
+        button.disabled = isOff(name);
+        next = button;
+      }
+    },
+    focus(name) {
+      buttons.get(name)?.focus();
+    },
+  };
+}
 
 // ---- prompt and message -----------------------------------------------
 
@@ -77,15 +110,21 @@ function makePrompt(handlers) {
       setText(title, `${verb} ${isTunnel ? 'the tunnel' : view.title}?`);
       setText(text, view.confirm[prompt.action]);
       setText(confirm, `${verb} ${isTunnel ? 'tunnel' : view.title}`);
+      if (working && confirm === document.activeElement) cancel.focus();
       confirm.disabled = working;
       if (el.parentNode !== parent) parent.prepend(el);
       // Only when it opens. Cancel is the safe one for a second key press.
       if (prompt !== asked) cancel.focus();
       asked = prompt;
     },
-    hide() {
+    // Calls focusBack(id) if the focus was in it.
+    hide(focusBack) {
+      if (!asked) return;
+      const { id } = asked;
+      const hadFocus = el.contains(document.activeElement);
       el.remove();
       asked = null;
+      if (hadFocus) focusBack(id);
     },
   };
 }
@@ -118,9 +157,10 @@ function makeMessage(onDismiss) {
 
 // ---- rows -------------------------------------------------------------
 
-// The other actions are on the service page.
+// The other actions are on the service page. Logs is there always: it is how
+// the keyboard gets to that page, and the safe place for the focus.
 function rowActions(view) {
-  if (view.label === 'crashed, retrying') return ['restart', 'stop'];
+  if (view.label === 'crashed, retrying') return ['restart', 'stop', 'logs'];
   return [view.offers.includes('start') ? 'start' : 'restart', 'logs'];
 }
 
@@ -132,16 +172,19 @@ function makeRow(kind, id, handlers) {
   logsNote.href = serviceHash(id);
   const state = make('span', 'state');
   const up = make('span', 'up');
-  const buttons = [0, 1].map(() => makeButton('', e => {
-    const { action } = e.currentTarget.dataset;
+  const acts = makeActs(['start', 'restart', 'stop', 'logs'], action => {
     if (action === 'logs') handlers.open(id);
     else handlers.ask(id, action);
-  }));
+  });
   const line = make('div', 'line', make('div', 'cols',
     make('div', '', name, make('div', 'id', facts, notes, logsNote)),
-    state, up, make('div', 'acts', ...buttons)));
+    state, up, acts.el));
+  let pressedAt = '';
+  const placeOf = e => `${e.clientX} ${e.clientY}`;
+  line.addEventListener('mousedown', e => { pressedAt = placeOf(e); });
   line.addEventListener('click', e => {
-    if (!e.target.closest('a, button')) handlers.open(id);
+    const selecting = !getSelection().isCollapsed && (e.shiftKey || placeOf(e) !== pressedAt);
+    if (!selecting && !e.target.closest('a, button')) handlers.open(id);
   });
   const messages = [0, 1].map(() => makeMessage(n => handlers.dismiss(id, n)));
   const below = make('div', 'below', ...messages.map(message => message.el));
@@ -195,6 +238,7 @@ function makeRow(kind, id, handlers) {
     el,
     below,
     update(view, { working, messages: shown, color }) {
+      const hadFocus = el.contains(document.activeElement);
       updateName(view);
       setText(facts, [view.title !== view.id && view.id, view.port && `port ${view.port}`].filter(Boolean).join(', '));
       updateNotes(view.notes);
@@ -204,23 +248,11 @@ function makeRow(kind, id, handlers) {
       state.title = view.tooltip;
       setText(up, view.upSince ? `up ${fmtUptime(view.upSince)}` : '');
 
-      // Before the button goes away or off, so that Tab goes on from this row.
-      const hadFocus = below.contains(document.activeElement);
       messages.forEach((message, i) => message.update(shown[i]));
-      if (hadFocus && !below.contains(document.activeElement)) buttons[0].focus();
-
-      rowActions(view).forEach((action, i) => {
-        const button = buttons[i];
-        button.dataset.action = action;
-        setText(button, VERBS[action]);
-        button.className = { start: 'main', stop: 'stop' }[action] ?? '';
-        button.disabled = action !== 'logs' && (working || !view.offers.includes(action));
-      });
+      acts.update(rowActions(view), action => action !== 'logs' && (working || !view.offers.includes(action)));
+      if (lostFocus(hadFocus, el)) acts.focus('logs');
     },
-    // Back from the prompt, to the button that opened it.
-    focusAction(action) {
-      (buttons.find(button => button.dataset.action === action) ?? buttons[0]).focus();
-    },
+    focus: acts.focus,
   };
 }
 
@@ -239,12 +271,16 @@ function makeRows(kind, handlers, ...heading) {
         row.el.remove();
         rows.delete(id);
       }
+      const active = document.activeElement;
+      const hadFocus = list.contains(active);
       views.forEach((view, i) => {
         if (!rows.has(view.id)) rows.set(view.id, makeRow(kind, view.id, handlers));
-        const row = rows.get(view.id);
-        if (list.children[i] !== row.el) list.insertBefore(row.el, list.children[i] ?? null);
-        row.update(view, details(view, i));
+        const { el: row } = rows.get(view.id);
+        if (list.children[i] !== row) list.insertBefore(row, list.children[i] ?? null);
       });
+      // Moving a row takes the focus out of it.
+      if (hadFocus && document.activeElement !== active) active.focus({ preventScroll: true });
+      views.forEach((view, i) => rows.get(view.id).update(view, details(view, i)));
       el.hidden = !views.length;
     },
   };
@@ -289,7 +325,6 @@ function makeMain(handlers) {
   const network = make('div', '', tunnels.el, sites.el);
   const prompt = makePrompt(handlers);
   const lists = [tunnels, sites, bots, others];
-  let asking = null; // the prompt that is shown
 
   const rowOf = id => lists.map(list => list.get(id)).find(Boolean);
 
@@ -307,12 +342,8 @@ function makeMain(handlers) {
     sitter.update(summary.tone);
 
     // Before the rows, because it can give the focus back to one of them.
-    if (asking && !ui.prompt) {
-      const hadFocus = prompt.el.contains(document.activeElement);
-      prompt.hide();
-      if (hadFocus) rowOf(asking.id)?.focusAction(asking.action);
-    }
-    asking = ui.prompt;
+    const asking = ui.prompt;
+    if (!asking) prompt.hide(id => rowOf(id)?.focus(ui.returnTo));
 
     const details = first => (view, i) => ({
       working: isWorking(state, view.id),
@@ -345,8 +376,9 @@ function makeMain(handlers) {
 let main = null;
 
 // `state` is the server's latest. `ui` belongs to this window: `prompt`
-// ({ id, action } or null, its action possible in this state), `dismissed`
-// (a Set of action numbers) and `refused` (a Map of id -> reason).
+// ({ id, action } or null, its action possible in this state), `returnTo` (the
+// button that gets the focus when the prompt closes), `dismissed` (a Set of
+// action numbers) and `refused` (a Map of id -> reason).
 export function renderMain(root, state, ui, handlers) {
   main ??= makeMain(handlers);
   if (root.firstChild !== main.el) root.replaceChildren(main.el);

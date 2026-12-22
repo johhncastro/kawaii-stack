@@ -113,6 +113,9 @@ button:disabled { opacity: .5; cursor: default; }
 .up { color: var(--soft); font-variant-numeric: tabular-nums; }
 .acts, .choices { display: flex; gap: 8px; justify-content: flex-end; }
 .acts { white-space: nowrap; }
+/* Three buttons need more room. They only show when there is no uptime. */
+.up:empty { display: none; }
+.up:empty + .acts { grid-column: 3 / -1; }
 
 .bots, .others { margin-top: 26px; }
 h2 { margin: 0 0 2px; font-size: 19px; font-weight: 600; }
@@ -222,7 +225,6 @@ h2 span { margin-left: 10px; color: var(--soft); font-size: 15px; font-weight: 4
 @media (max-width: 719px) {
   .cols { display: flex; flex-wrap: wrap; gap: 6px 14px; }
   .cols > :first-child { flex: 1 0 100%; }
-  .up:empty { display: none; }
   .acts { margin-left: auto; }
   .line { padding-top: 12px; padding-bottom: 12px; }
   .top h1 { font-size: 40px; }

@@ -1,6 +1,6 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
 import { viewOf, summarize, checkAction, judgeReply, judgeState } from '../src/ui/state.js';
+import { test } from './helpers.js';
 
 // A healthy web service, in the shape of Service.status().
 const st = (overrides = {}) => ({
