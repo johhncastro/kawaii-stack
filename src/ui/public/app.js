@@ -52,10 +52,9 @@ const handlers = {
     ui.prompt = null;
     render();
   },
-  dismiss(id) {
-    const action = actionOf(state, id);
-    if (action && action.phase !== 'working') ui.dismissed.add(action.n);
-    ui.refused.delete(id);
+  dismiss(id, n) {
+    if (n) ui.dismissed.add(n);
+    else ui.refused.delete(id);
     render();
   },
   open(id) {
@@ -89,6 +88,13 @@ async function post(path) {
 // ---- start ------------------------------------------------------------
 
 document.querySelector('main').prepend(mark());
+// The first click of a double-click can move something else under the pointer,
+// such as another service's button. The rest of it must not act on that.
+root.addEventListener('click', e => {
+  if (e.detail < 2) return;
+  e.preventDefault();
+  e.stopPropagation();
+}, { capture: true });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && ui.prompt) handlers.cancel();
 });

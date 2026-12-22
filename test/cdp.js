@@ -110,6 +110,16 @@ export async function openPage(url, { width = 1160, height = 860 } = {}) {
       await call('Input.dispatchKeyEvent', { type: 'keyUp', key, ...codes });
     }
 
+    // With the real mouse, so the second click lands on whatever is there by then.
+    async function doubleClick(x, y) {
+      for (const clickCount of [1, 2]) {
+        if (clickCount === 2) await sleep(100);
+        for (const type of ['mousePressed', 'mouseReleased']) {
+          await call('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount });
+        }
+      }
+    }
+
     // The whole page, at 2x.
     async function screenshot(file) {
       await call('Page.bringToFront'); // a tab in the background is never drawn
@@ -125,7 +135,7 @@ export async function openPage(url, { width = 1160, height = 860 } = {}) {
     const { errorText } = await call('Page.navigate', { url: tabUrl });
     if (errorText) throw new Error(`cannot open ${tabUrl}: ${errorText}`);
     await waitFor(() => evaluate('location.href !== "about:blank" && document.readyState === "complete"'));
-    return { eval: evaluate, press, screenshot, openTab, close };
+    return { eval: evaluate, press, doubleClick, screenshot, openTab, close };
   }
 
   try {

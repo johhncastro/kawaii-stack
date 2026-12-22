@@ -73,15 +73,19 @@ async function open(t, services, { domains = {}, ...size } = {}) {
   // Clicks the visible button or link with this text.
   const click = (id, text) => inRow(id, `[...row.querySelectorAll('button, a')]
     .find(el => el.textContent === ${JSON.stringify(text)} && el.checkVisibility()).click()`);
+  // With the real mouse, at this part of the button's width.
+  const doubleClick = async (id, text, part) => page.doubleClick(...await inRow(id, `(({ left, top, width, height }) => [left + width * ${part}, top + height / 2])(
+    [...row.querySelectorAll('button')].find(el => el.textContent === ${JSON.stringify(text)} && el.checkVisibility()).getBoundingClientRect())`));
   const promptText = id => inRow(id, '[...row.querySelectorAll(".ask p > *")].map(el => el.textContent)');
-  const message = id => inRow(id, 'row.querySelector(".message p")?.checkVisibility() ? row.querySelector(".message p").textContent : null');
+  const messages = id => inRow(id, '[...row.querySelectorAll(".message p")].filter(p => p.checkVisibility()).map(p => p.textContent)');
+  const message = async id => (await messages(id))[0] ?? null;
   // Until the page has shown a new state, seen by an uptime that moved on.
   const nextUpdate = async () => {
     const uptimes = () => page.eval('[...document.querySelectorAll(".up")].map(up => up.textContent).join()');
     const before = await uptimes();
     await waitFor(async () => await uptimes() !== before);
   };
-  return { page, bridge, acts, inRow, label, buttons, click, promptText, message, nextUpdate };
+  return { page, bridge, acts, inRow, label, buttons, click, doubleClick, promptText, messages, message, nextUpdate };
 }
 
 const textOf = (page, selector) => page.eval(`document.querySelector(${JSON.stringify(selector)}).textContent`);
@@ -256,6 +260,31 @@ browserTest('confirming sends one POST and the row returns to healthy', async t 
   assert.equal(await message('robot'), null);
 });
 
+browserTest('a double-click acts once, whatever moves under the pointer', async t => {
+  const { page, bridge, acts, label, click, doubleClick, promptText } = await open(t, [
+    svc('a'), svc('off', { enabled: false }), svc('b'),
+  ]);
+  await label('b', 'healthy');
+  // Closing the prompt moves the row below it up: its background, then its button.
+  for (const [i, part] of [0.1, 0.85].entries()) {
+    await label('a', 'healthy');
+    await click('a', 'Restart');
+    await doubleClick('a', 'Restart a', part);
+    await waitFor(() => bridge.current().actions.some(({ n, id, phase }) => id === 'a' && n > i && phase === 'done'));
+    assert.deepEqual(acts.splice(0), [['a', 'restart']]);
+    assert.equal(await page.eval('location.hash'), '');
+  }
+  // The prompt moves from one row to another, and its confirm button with it.
+  await label('a', 'healthy');
+  for (const part of [0.1, 0.5, 0.9]) {
+    await click('a', 'Restart');
+    await doubleClick('b', 'Restart', part);
+    assert.deepEqual(await promptText('b'), ['Restart b?', 'Offline for a few seconds.']);
+    await click('b', 'Cancel');
+  }
+  assert.deepEqual(acts, []);
+});
+
 browserTest('while the tunnel prompt is open its sites have class "dimmed"', async t => {
   const { page, label, click } = await open(t, [tunnel(), site('a', 4101), site('b', 4102), svc('robot')]);
   const dimmed = () => page.eval('[...document.querySelectorAll(".dimmed")].map(row => row.dataset.id)');
@@ -308,6 +337,44 @@ browserTest('an action the server refuses says why on the row until dismissed', 
   assert.equal(await waitFor(() => message('a')), 'A build is running for it');
   await click('a', 'Dismiss');
   assert.equal(await message('a'), null);
+});
+
+browserTest('a refusal does not hide a later failure, and each is dismissed by itself', async t => {
+  const { bridge, label, click, message, messages, nextUpdate } = await open(t, [svc('a')]);
+  await label('a', 'healthy');
+  const act = (n, phase, text = '') => {
+    bridge.actions.set('a', { n, id: 'a', action: 'build', phase, message: text });
+    bridge.emit('state', bridge.current());
+  };
+  await click('a', 'Restart');
+  const REFUSED = 'Another action on it is still running';
+  bridge.act = () => ({ ok: false, status: 409, reason: REFUSED });
+  await click('a', 'Restart a');
+  await waitFor(() => message('a'));
+  act(1, 'working'); // from another window
+  act(1, 'failed', 'The build failed');
+  await waitFor(async () => (await messages('a')).includes('The build failed'));
+  assert.deepEqual(await messages('a'), [REFUSED, 'The build failed']);
+  await click('a', 'Dismiss');
+  assert.deepEqual(await messages('a'), ['The build failed']);
+  await nextUpdate();
+  assert.deepEqual(await messages('a'), ['The build failed']);
+  await click('a', 'Dismiss');
+  assert.deepEqual(await messages('a'), []);
+});
+
+browserTest('two notes on a row are apart, on the screen and in the text', async t => {
+  const twice = { ...CRASHES, restart: { backoffBaseMs: 10, backoffMaxMs: 10, maxConsecutive: 2 } };
+  const { label, inRow } = await open(t, [tunnel(twice), svc('robot', twice)]);
+  for (const id of ['cf-main', 'robot']) {
+    await label(id, 'failed');
+    assert.equal(await inRow(id, 'row.querySelector(".notes").textContent'),
+      'gave up after 2 restarts, restarted 2 times since the daemon started');
+    const [first, second] = await inRow(id, `[...row.querySelectorAll('.notes > :is(.bad, .idle)')]
+      .map(note => note.getBoundingClientRect()).map(({ left, right, top }) => ({ left, right, top }))`);
+    assert.equal(first.top, second.top);
+    assert.equal(second.left - first.right, 10);
+  }
 });
 
 browserTest('failed service: headline is red and names it, its branch has class "cut", order unchanged', async t => {

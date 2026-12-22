@@ -90,22 +90,24 @@ function makePrompt(handlers) {
   };
 }
 
-// Why the latest action did not work, or null.
-function messageOf(state, ui, id) {
-  if (ui.refused.has(id)) return { text: ui.refused.get(id), tone: 'bad' };
+// Why an action was refused, and why the latest one did not work. Either can be
+// null. They can be about different actions, so neither hides the other.
+function messagesOf(state, ui, id) {
+  const refused = ui.refused.has(id) ? { text: ui.refused.get(id), tone: 'bad' } : null;
   const action = state.actions.find(a => a.id === id);
-  if (!action || ui.dismissed.has(action.n)) return null;
-  if (action.phase === 'failed') return { text: action.message, tone: 'bad' };
-  if (action.phase === 'unknown') return { text: action.message, tone: 'warn' };
-  return null;
+  const tone = { failed: 'bad', unknown: 'warn' }[action?.phase];
+  if (!tone || ui.dismissed.has(action.n)) return [refused, null];
+  return [refused, { text: action.message, tone, n: action.n }];
 }
 
 function makeMessage(onDismiss) {
   const text = make('p', '');
-  const el = make('div', 'message', text, makeButton('', onDismiss, 'Dismiss'));
+  let shown = null;
+  const el = make('div', 'message', text, makeButton('', () => onDismiss(shown.n), 'Dismiss'));
   return {
     el,
     update(message) {
+      shown = message;
       el.hidden = !message;
       if (!message) return;
       setText(text, message.text);
@@ -141,14 +143,15 @@ function makeRow(kind, id, handlers) {
   line.addEventListener('click', e => {
     if (!e.target.closest('a, button')) handlers.open(id);
   });
-  const message = makeMessage(() => handlers.dismiss(id));
-  const below = make('div', 'below', message.el);
+  const messages = [0, 1].map(() => makeMessage(n => handlers.dismiss(id, n)));
+  const below = make('div', 'below', ...messages.map(message => message.el));
   const el = make('div', `row ${kind}`, line, below);
   el.dataset.id = id;
   el.setAttribute('role', 'group');
 
   let shownName = null;
   let shownCat = null;
+  let shownNotes = null;
 
   function updateName({ title, url }) {
     if (shownName === `${title} ${url}`) return;
@@ -167,12 +170,14 @@ function makeRow(kind, id, handlers) {
 
   function updateNotes(all) {
     const plain = all.filter(note => !note.logs);
-    while (notes.children.length > plain.length) notes.lastChild.remove();
-    while (notes.children.length < plain.length) notes.append(make('span', ''));
-    plain.forEach((note, i) => {
-      setText(notes.children[i], note.text);
-      notes.children[i].className = note.tone;
-    });
+    const key = JSON.stringify(plain);
+    if (shownNotes !== key) {
+      shownNotes = key;
+      notes.replaceChildren(...plain.flatMap(({ text, tone }, i) => [
+        ...(i ? [make('span', 'unseen', ', ')] : []),
+        make('span', tone, text),
+      ]));
+    }
     const withLogs = all.find(note => note.logs);
     logsNote.hidden = !withLogs;
     setText(logsNote, withLogs?.text ?? '');
@@ -189,7 +194,7 @@ function makeRow(kind, id, handlers) {
   return {
     el,
     below,
-    update(view, { working, message: shown, color }) {
+    update(view, { working, messages: shown, color }) {
       updateName(view);
       setText(facts, [view.title !== view.id && view.id, view.port && `port ${view.port}`].filter(Boolean).join(', '));
       updateNotes(view.notes);
@@ -201,7 +206,7 @@ function makeRow(kind, id, handlers) {
 
       // Before the button goes away or off, so that Tab goes on from this row.
       const hadFocus = below.contains(document.activeElement);
-      message.update(shown);
+      messages.forEach((message, i) => message.update(shown[i]));
       if (hadFocus && !below.contains(document.activeElement)) buttons[0].focus();
 
       rowActions(view).forEach((action, i) => {
@@ -311,7 +316,7 @@ function makeMain(handlers) {
 
     const details = first => (view, i) => ({
       working: isWorking(state, view.id),
-      message: messageOf(state, ui, view.id),
+      messages: messagesOf(state, ui, view.id),
       color: colorAt(first + i),
     });
     tunnels.update(tunnel ? [tunnel] : [], view => ({ ...details(0)(view, 0), color: null }));

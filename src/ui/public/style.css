@@ -53,7 +53,7 @@ button:disabled { opacity: .5; cursor: default; }
 .idle { color: var(--soft); }
 
 /* For screen readers only. */
-.announce { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.announce, .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 .mark { display: block; height: 20px; margin-bottom: 26px; fill: var(--pink); }
 
@@ -108,6 +108,7 @@ button:disabled { opacity: .5; cursor: default; }
 .name { font-size: 19px; font-weight: 600; line-height: 1.25; }
 .id { display: flex; flex-wrap: wrap; column-gap: 10px; color: var(--soft); font-size: 14.5px; }
 .id > :empty { display: none; }
+.notes { display: contents; } /* so that each note is an item of .id */
 .state { font-weight: 600; }
 .up { color: var(--soft); font-variant-numeric: tabular-nums; }
 .acts, .choices { display: flex; gap: 8px; justify-content: flex-end; }
