@@ -14,12 +14,13 @@ const SVC_JS = fileURLToPath(new URL('./fixtures/svc.js', import.meta.url));
 
 export const uniquePipe = () => `\\\\.\\pipe\\kawaii-stack-test-${process.pid}-${randomUUID()}`;
 
-export function svc(id, overrides = {}) {
+// Overridden args are flags for the fixture, unless command is overridden too.
+export function svc(id, { args = [], ...overrides } = {}) {
   return {
     id,
     type: 'bot',
     command: 'node',
-    args: [SVC_JS],
+    args: overrides.command ? args : [SVC_JS, ...args],
     cwd: os.tmpdir(),
     health: { mode: 'process', healthyAfterMs: 200 },
     restart: { backoffBaseMs: 100, backoffMaxMs: 200, maxConsecutive: 2 },
@@ -76,19 +77,25 @@ export async function startDaemon(services, { pipePath = uniquePipe() } = {}) {
   }
 
   // Kills only the forked fixture, by its own handle.
+  let killed = false;
   const kill = async () => {
+    killed = true;
     child.kill();
     await exited;
   };
 
+  // Throws if the fixture crashed or hung, unless kill() ended it.
   const stop = async () => {
     if (child.exitCode === null && child.signalCode === null) {
-      if (child.connected) child.send('stop');
+      if (child.connected) child.send('stop', () => {}); // it may be dying already
       const hung = setTimeout(() => child.kill(), 15000);
-      await exited;
-      clearTimeout(hung);
+      exited.then(() => clearTimeout(hung));
     }
+    const code = await exited;
     removeDir();
+    if (code !== 0 && !killed) {
+      throw new Error(`test daemon exited (${code ?? child.signalCode}) before or during stop():\n${stderr}`);
+    }
   };
 
   return { pipePath, configPath, dir, stop, kill };

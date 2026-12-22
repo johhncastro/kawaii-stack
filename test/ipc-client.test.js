@@ -101,3 +101,75 @@ test('onReply runs once for a timeout, a disconnect and not connected', async t 
   await sleep(300); // past every timeout: nothing may fire a second time
   for (const r of [unconnected, timedOut, dropped]) assert.equal(r.replies.length, 1);
 });
+
+// Collects uncaught exceptions, which the test runner would count as failures.
+function catchUncaught(t) {
+  const runner = process.listeners('uncaughtException');
+  const errors = [];
+  process.removeAllListeners('uncaughtException');
+  process.on('uncaughtException', e => errors.push(e.message));
+  t.after(() => {
+    process.removeAllListeners('uncaughtException');
+    runner.forEach(listener => process.on('uncaughtException', listener));
+  });
+  return errors;
+}
+
+test('a throwing onReply still resolves, and later messages still arrive', async t => {
+  const errors = catchUncaught(t);
+  const server = await rawServer(t, (msg, sock) => {
+    if (msg.cmd !== 'status') return;
+    sock.write(JSON.stringify({ id: msg.id, ok: true, data: {} }) + '\n'
+      + '{"ev":"log","svc":"a","line":"x"}\n');
+  });
+  const client = makeClient(t, server.pipePath);
+  let logs = 0;
+  client.on('log', () => logs++);
+  client.start();
+  await waitFor(() => client.connected);
+  const reply = await client.request('status', {}, 5000, () => { throw new Error('bad reply'); });
+  assert.equal(reply.ok, true);
+  await waitFor(() => logs === 1);
+  await waitFor(() => errors.length);
+  assert.deepEqual(errors, ['bad reply']);
+});
+
+test('a throwing onReply on a disconnect: all requests settle, offline fires, client reconnects', async t => {
+  const errors = catchUncaught(t);
+  const server = await rawServer(t);
+  const client = makeClient(t, server.pipePath);
+  const order = [];
+  client.on('offline', () => order.push('offline'));
+  client.start();
+  await waitFor(() => client.connected && server.sockets.length === 1);
+  const first = client.request('status', {}, 5000, () => { order.push('first'); throw new Error('bad drop'); });
+  const second = client.request('status', {}, 5000, () => order.push('second'));
+  server.dropAll();
+  const lost = { ok: false, error: 'disconnected' };
+  assert.deepEqual(await Promise.all([first, second]), [lost, lost]);
+  assert.deepEqual(order, ['first', 'second', 'offline']);
+  await waitFor(() => errors.length);
+  assert.deepEqual(errors, ['bad drop']);
+  await waitFor(() => client.connected && server.sockets.length === 2);
+});
+
+test('the client already counts as disconnected when a drop runs the callbacks', async t => {
+  const server = await rawServer(t);
+  const client = makeClient(t, server.pipePath);
+  client.start();
+  await waitFor(() => client.connected && server.sockets.length === 1);
+  let seen = null;
+  const lost = client.request('status', {}, 5000, () => {
+    seen = { connected: client.connected, pending: client.pending.size };
+  });
+  server.dropAll();
+  await lost;
+  assert.deepEqual(seen, { connected: false, pending: 0 });
+});
+
+test('start() after stop() throws', async t => {
+  const client = makeClient(t, uniquePipe());
+  client.start();
+  client.stop();
+  assert.throws(() => client.start(), /cannot be started again/);
+});

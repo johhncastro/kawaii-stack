@@ -20,7 +20,9 @@ export class IpcClient extends EventEmitter {
     this._beatTimer = null;
   }
 
+  // A client is single-use: after stop(), make a new one.
   start() {
+    if (this.stopped) throw new Error('this IpcClient was stopped and cannot be started again');
     this._connect();
     this._beatTimer = setInterval(() => {
       if (this.connected && Date.now() - this.lastBeat > 5000) this._drop();
@@ -60,27 +62,33 @@ export class IpcClient extends EventEmitter {
 
   _drop() {
     if (this.sock) { try { this.sock.destroy(); } catch { /* gone */ } this.sock = null; }
-    for (const res of this.pending.values()) res({ ok: false, error: 'disconnected' });
+    const pending = [...this.pending.values()];
     this.pending.clear();
-    if (this.connected) {
-      this.connected = false;
-      this.emit('offline');
-    }
+    const wasConnected = this.connected;
+    this.connected = false;
     if (!this.stopped && !this._reconnectTimer) {
       this._reconnectTimer = setTimeout(() => {
         this._reconnectTimer = null;
         this._connect();
       }, 1000);
     }
+    for (const res of pending) res({ ok: false, error: 'disconnected' });
+    if (wasConnected) this.emit('offline');
   }
 
   // onReply runs once, before the promise resolves. For a real reply that is
-  // while the reply is parsed, ahead of any message that follows it.
+  // while the reply is parsed, ahead of any message that follows it. If it
+  // throws, the error surfaces as an uncaught exception after the client is done.
   request(cmd, extra = {}, timeoutMs = 120000, onReply = null) {
     return new Promise(resolve => {
       const done = msg => {
-        if (onReply) onReply(msg);
-        resolve(msg);
+        try {
+          if (onReply) onReply(msg);
+        } catch (e) {
+          setImmediate(() => { throw e; });
+        } finally {
+          resolve(msg);
+        }
       };
       if (!this.sock) { done({ ok: false, error: 'not connected' }); return; }
       const id = this.nextId++;
