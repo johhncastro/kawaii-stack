@@ -14,12 +14,16 @@ const TAIL_MAX = 128 * 1024;
 
 const ESCAPES = /(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/]+[0-~]|[0-Z\\^-~])/g;
 const CONTROLS = /[\x00-\x08\x0a-\x0c\x0e-\x1f\x7f-\x9f]/g; // all but tab and \r
+const DAEMON_TIME = /^\[\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\] /; // see logger.js
 
 export function cleanLine(text) {
   const plain = text.replace(ESCAPES, '').replace(CONTROLS, '');
+  const time = DAEMON_TIME.exec(plain)?.[0] ?? '';
   let end = plain.length;
   while (plain[end - 1] === '\r') end--;
-  const clean = plain.slice(plain.lastIndexOf('\r', end - 1) + 1, end); // progress output overwrites itself
+  // Progress output overwrites itself, but not the time in front of it.
+  const start = Math.max(plain.lastIndexOf('\r', end - 1) + 1, time.length);
+  const clean = time + plain.slice(start, end);
   if (clean.length <= LINE_MAX) return clean;
   return clean.slice(0, LINE_MAX).replace(/[\ud800-\udbff]$/, '') + ' [cut]';
 }

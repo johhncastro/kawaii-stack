@@ -39,8 +39,7 @@ function makeServer(t, { port, uiPipe = uniquePipe(), bridge = new FakeBridge(),
   return { server, port, uiPipe, bridge };
 }
 
-// A running server, and a signed-in client for it.
-async function setup(t, { makeBridge = () => new FakeBridge(), ...options } = {}) {
+async function startServer(t, { makeBridge = () => new FakeBridge(), ...options } = {}) {
   for (let attempt = 1; ; attempt++) {
     const ui = makeServer(t, { port: await freePort(), bridge: makeBridge(), ...options });
     try {
@@ -52,10 +51,16 @@ async function setup(t, { makeBridge = () => new FakeBridge(), ...options } = {}
     }
     ui.origin = `http://${HOSTNAME}:${ui.port}`;
     ui.ticket = async () => (await askPipe(ui.uiPipe, { cmd: 'ticket' })).ticket;
-    const opened = await request(ui, `/open?ticket=${await ui.ticket()}`);
-    ui.cookie = opened.headers['set-cookie'][0].split(';')[0];
     return ui;
   }
+}
+
+// A running server, and a signed-in client for it.
+async function setup(t, options) {
+  const ui = await startServer(t, options);
+  const opened = await request(ui, `/open?ticket=${await ui.ticket()}`);
+  ui.cookie = opened.headers['set-cookie'][0].split(';')[0];
+  return ui;
 }
 
 // The same with a real bridge, on a test daemon with these services.
@@ -147,6 +152,21 @@ function askPipe(pipe, msg) {
   });
 }
 
+// The HTTP and pipe servers that are created from here on.
+function captureServers(t) {
+  const servers = [];
+  for (const module of [http, net]) {
+    const create = module.createServer;
+    t.mock.method(module, 'createServer', (...args) => {
+      const server = create(...args);
+      servers.push(server);
+      return server;
+    });
+  }
+  t.after(() => { for (const server of servers) server.close(); });
+  return servers;
+}
+
 const connectError = options => new Promise(resolve => {
   const sock = net.connect(options);
   sock.on('connect', () => { sock.destroy(); resolve(null); });
@@ -208,6 +228,47 @@ test('start and stop run the bridge; stop ends streams and pipe clients and free
   assert.equal(await connectError(ui.uiPipe), 'ENOENT');
   await ui.server.stop(); // a second stop does nothing
   assert.equal(ui.bridge.stopped, 1);
+});
+
+test('stop while start is still binding leaves nothing listening', async t => {
+  const moments = {
+    'at once': () => {},
+    'a microtask later': () => Promise.resolve(),
+    'an immediate later': () => new Promise(resolve => setImmediate(resolve)),
+    '1 ms later': () => sleep(1),
+    '3 ms later': () => sleep(3),
+    'before start': null,
+  };
+  for (const [name, wait] of Object.entries(moments)) {
+    const port = await freePort();
+    const servers = captureServers(t);
+    const { server, uiPipe, bridge } = makeServer(t, { port });
+    t.mock.restoreAll();
+    if (!wait) await server.stop();
+    const started = server.start();
+    started.catch(() => {});
+    await wait?.();
+    const stopped = server.stop();
+    const all = Promise.allSettled([started, stopped]);
+    const results = await Promise.race([all, sleep(5000, null, { ref: false })]);
+    assert.ok(results, `${name}: did not settle`);
+    assert.equal(results[1].status, 'fulfilled', name);
+    await sleep(50); // a bind that was still on its way would be there by now
+    assert.deepEqual(servers.map(s => s.listening), [false, false, false], name);
+    assert.equal(await connectError(uiPipe), 'ENOENT', name);
+    assert.ok(bridge.started <= bridge.stopped, name);
+  }
+});
+
+test('an error on a server that is listening is logged, and it goes on', async t => {
+  const servers = captureServers(t);
+  const ui = await setup(t);
+  const log = t.mock.method(console, 'error', () => {});
+  const listening = servers.filter(s => s.listening);
+  assert.equal(listening.length, 3);
+  listening.forEach((server, i) => server.emit('error', new Error(`accept failed ${i}`)));
+  assert.deepEqual(log.mock.calls.map(call => call.arguments), [['accept failed 0'], ['accept failed 1'], ['accept failed 2']]);
+  assert.equal((await request(ui, '/')).status, 200);
 });
 
 // ---- the UI pipe ------------------------------------------------------
@@ -583,7 +644,7 @@ test('clients that disconnect at any moment do no harm', async t => {
 test('idle exit fires after idleMs with no streams, and not while one is open', async t => {
   let exitedAt = 0;
   const started = Date.now();
-  const unused = await setup(t, { idleMs: 300, onExit: () => { exitedAt = Date.now(); } });
+  const unused = await startServer(t, { idleMs: 300, onExit: () => { exitedAt = Date.now(); } });
   await waitFor(() => exitedAt);
   assert.ok(exitedAt - started >= 290, `after ${exitedAt - started} ms`);
   assert.equal(unused.bridge.stopped, 1);
@@ -595,6 +656,7 @@ test('idle exit fires after idleMs with no streams, and not while one is open', 
   await waitFor(() => first.events.length);
   const second = openStream(t, ui);
   await waitFor(() => second.events.length);
+  await ui.ticket(); // does not start the timer while a stream is open
   await sleep(1300);
   first.close();
   await sleep(1300);
@@ -604,4 +666,14 @@ test('idle exit fires after idleMs with no streams, and not while one is open', 
   await waitFor(() => exits);
   assert.ok(Date.now() - closed >= 900);
   assert.equal(exits, 1);
+});
+
+test('handing out a ticket restarts the idle timer', async t => {
+  let exitedAt = 0;
+  const ui = await startServer(t, { idleMs: 2000, onExit: () => { exitedAt = Date.now(); } });
+  await sleep(1000);
+  const asked = Date.now();
+  await ui.ticket();
+  await waitFor(() => exitedAt);
+  assert.ok(exitedAt - asked >= 1990, `after ${exitedAt - asked} ms`);
 });

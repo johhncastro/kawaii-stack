@@ -35,9 +35,10 @@ const ignore = () => {};
 
 function listen(server, address, where) {
   return new Promise((resolve, reject) => {
-    // Stays attached: after this, an error is one failed connection.
+    // Stays attached: once listening, an error is one failed connection.
     server.on('error', e => {
-      reject(e.code === 'EADDRINUSE' ? Object.assign(new Error(`${where} is already in use`), { code: e.code }) : e);
+      if (server.listening) console.error(e.message);
+      else reject(e.code === 'EADDRINUSE' ? Object.assign(new Error(`${where} is already in use`), { code: e.code }) : e);
     });
     server.listen(address, resolve);
   });
@@ -65,6 +66,7 @@ export function createUiServer({ port, uiPipe, bridge, idleMs = 600000, onExit =
   const pipeSockets = new Set();
   let stateTimer = null;
   let idleTimer = null;
+  let starting = null;
   let stopping = null;
   let exiting = false;
 
@@ -174,6 +176,7 @@ export function createUiServer({ port, uiPipe, bridge, idleMs = 600000, onExit =
     const parse = makeLineParser(msg => {
       if (msg?.cmd === 'ticket') {
         writeMsg(sock, { ok: true, ticket: access.issueTicket() });
+        if (!streams.size) startIdleTimer(); // time for the window to open
       } else if (msg?.cmd === 'stop') {
         writeMsg(sock, { ok: true });
         // Gives the client time to read that before its connection is cut.
@@ -198,20 +201,27 @@ export function createUiServer({ port, uiPipe, bridge, idleMs = 600000, onExit =
   const servers = [createHttpServer(), createHttpServer(), net.createServer(onPipeConnection)];
   const [v4, v6, pipe] = servers;
 
+  async function bind(server, address, where) {
+    const refuseIfStopping = () => { if (stopping) throw new Error('The server was stopped while it was starting'); };
+    refuseIfStopping();
+    await listen(server, address, where);
+    refuseIfStopping();
+  }
+
   // One after the other, so that of two racing servers one gets everything.
   // The pipe is last: when it answers, the pages are ready too.
   async function listenAll() {
     for (const [path, { file, type }] of FILES) {
       pages.set(path, { type, body: fs.readFileSync(new URL(`./public/${file}`, import.meta.url)) });
     }
-    await listen(v4, { port, host: '127.0.0.1' }, `Port ${port} on 127.0.0.1`);
+    await bind(v4, { port, host: '127.0.0.1' }, `Port ${port} on 127.0.0.1`);
     try {
-      await listen(v6, { port, host: '::1' }, `Port ${port} on ::1`);
+      await bind(v6, { port, host: '::1' }, `Port ${port} on ::1`);
     } catch (e) {
       // Fine when this machine has no IPv6 loopback.
       if (e.code !== 'EADDRNOTAVAIL' && e.code !== 'EAFNOSUPPORT') throw e;
     }
-    await listen(pipe, uiPipe, `The pipe ${uiPipe}`);
+    await bind(pipe, uiPipe, `The pipe ${uiPipe}`);
     bridge.on('state', broadcast);
     bridge.start();
     stateTimer = setInterval(() => broadcast(bridge.current()), STATE_EVERY_MS);
@@ -220,7 +230,8 @@ export function createUiServer({ port, uiPipe, bridge, idleMs = 600000, onExit =
 
   async function start() {
     try {
-      await listenAll();
+      starting = listenAll();
+      await starting;
     } catch (e) {
       await stop();
       throw e;
@@ -233,6 +244,8 @@ export function createUiServer({ port, uiPipe, bridge, idleMs = 600000, onExit =
   }
 
   async function close() {
+    // A server that is still binding cannot be closed yet.
+    await starting?.catch(ignore);
     clearInterval(stateTimer);
     clearTimeout(idleTimer);
     bridge.off('state', broadcast);

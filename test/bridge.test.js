@@ -130,6 +130,18 @@ test('keeps only the last state of a progress line', () => {
   assert.equal(cleanLine(`${'x'.repeat(5000)}\rdone`), 'done');
 });
 
+test('keeps the time the daemon put before a progress line', () => {
+  const time = '[2026-12-22T10:20:30.456Z] ';
+  assert.equal(cleanLine(`${time}10%\r50%\r100%`), `${time}100%`);
+  assert.equal(cleanLine(`${time}10%\r100%\r\x1b[K`), `${time}100%`);
+  assert.equal(cleanLine(`${time}\rdone`), `${time}done`);
+  assert.equal(cleanLine(`${time}\r`), time);
+  assert.equal(cleanLine(`${time}plain`), `${time}plain`);
+  assert.equal(cleanLine(`${time}10%\r${'x'.repeat(5000)}`), `${time}${'x'.repeat(4000 - time.length)} [cut]`);
+  assert.equal(cleanLine('[info] 10%\r100%'), '100%'); // only the daemon's own
+  assert.equal(cleanLine(`a ${time}10%\r100%`), '100%');
+});
+
 test('cuts a line over 4000 characters and appends " [cut]"', () => {
   assert.equal(cleanLine('x'.repeat(4000)), 'x'.repeat(4000));
   assert.equal(cleanLine('x'.repeat(4001)), 'x'.repeat(4000) + ' [cut]');
