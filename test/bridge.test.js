@@ -171,7 +171,7 @@ test('goes online, lists services with titles from domains', async t => {
   ]);
   assert.equal(summary.text, 'The daemon is online.');
   assert.deepEqual(actions, []);
-  assert.deepEqual(states.at(-1), bridge.current());
+  assert.deepEqual({ ...states.at(-1), age: 0 }, { ...bridge.current(), age: 0 });
   assert.equal(bridge.has('a'), true);
   assert.equal(bridge.has('__proto__'), false);
 });
@@ -229,6 +229,27 @@ test('online only after the first snapshot has arrived', async t => {
   assert.equal(bridge.current().online, false);
   server.sockets[1].write(lines({ ev: 'snapshot', services: [] }));
   await online();
+});
+
+test('says how old the last snapshot is, and 0 while offline', async t => {
+  const server = await rawServer(t, (msg, sock) => sock.write(lines({ id: msg.id, ok: true, data: {} })));
+  const { bridge, states, online } = makeBridge(t, server.pipePath);
+  assert.equal(bridge.current().age, 0);
+  await waitFor(() => server.sockets.length === 1);
+  server.sockets[0].write(lines({ ev: 'snapshot', services: [] }));
+  await online();
+  await waitFor(() => bridge.current().age >= 1000);
+  server.sockets[0].write(lines({ ev: 'snapshot', services: [] }));
+  await waitFor(() => states.length === 2);
+  assert.ok(states[1].age < 500, `${states[1].age} ms`);
+  await waitFor(() => bridge.current().age >= 1000);
+  // News about one service says nothing about the others.
+  server.sockets[0].write(lines({ ev: 'svc', service: { id: 'a', name: 'a', type: 'bot', state: 'healthy', pid: 1, restarts: 0, note: '', enabled: true } }));
+  await waitFor(() => states.length === 3);
+  assert.ok(states[2].age >= 1000, `${states[2].age} ms`);
+  server.sockets[0].destroy();
+  await waitFor(() => !bridge.current().online);
+  assert.equal(bridge.current().age, 0);
 });
 
 test('tunnel whose readyPattern never appears is healthy with the honest tooltip', async t => {

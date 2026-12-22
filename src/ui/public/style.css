@@ -222,8 +222,9 @@ h2 span { margin-left: 10px; color: var(--soft); font-size: 15px; font-weight: 4
 .svc .cat { display: block; width: 92px; }
 .svc > div:not(.acts) { min-width: 0; overflow-wrap: anywhere; }
 .svc h1 { margin: 0; font-size: 42px; font-weight: 600; line-height: 1.05; }
-.svc h1:focus-visible { outline-offset: 6px; border-radius: 4px; }
-.svc .state { margin-top: 6px; font-size: 17px; }
+.svc h1:focus-visible { border-radius: 4px; }
+.pointing .svc h1 { outline: none; }
+.svc .state { margin-top: 8px; font-size: 17px; }
 .svc .acts { flex: none; margin-left: auto; }
 .service :is(.ask, .message, .notice) { margin-left: 0; }
 .notice b { color: var(--amber); }

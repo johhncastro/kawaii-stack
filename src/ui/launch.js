@@ -13,6 +13,7 @@ import { writeMsg, makeLineParser } from '../protocol.js';
 import { HOSTNAME, PORT, UI_PIPE } from './server.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const LOG_FILE = path.join(ROOT, 'logs', 'ui.log');
 
 const ASK_EVERY_MS = 100;
 const ANSWER_MS = 5000;
@@ -25,12 +26,13 @@ const USAGE = `usage:
   stack ui                  open the web UI in its own window
   stack ui stop             stop the web UI's server (never affects services)`;
 
-// The server's reply, or null when there is no server.
-export function askUi(pipe, cmd) {
+// The server's reply, or null when there is no server. The log file is only for
+// the error message.
+export function askUi(pipe, cmd, logFile) {
   return new Promise((resolve, reject) => {
     const sock = net.connect(pipe);
     const timer = setTimeout(() => {
-      reject(new Error('The UI server does not answer.'));
+      reject(Object.assign(new Error(`The UI server is running but does not answer. Its log is ${logFile}`), { code: 'NO_ANSWER' }));
       sock.destroy();
     }, ANSWER_MS);
     sock.setEncoding('utf8');
@@ -52,7 +54,7 @@ export function askUi(pipe, cmd) {
 }
 
 export async function openUi({ pipe, port, serverArgs, logFile, openWindow, timeoutMs = 8000 }) {
-  const reply = await askUi(pipe, 'ticket') ?? await startServer({ pipe, serverArgs, logFile, timeoutMs });
+  const reply = await askUi(pipe, 'ticket', logFile) ?? await startServer({ pipe, serverArgs, logFile, timeoutMs });
   // It becomes part of a command line.
   if (!/^[0-9a-f]{64}$/.test(reply.ticket)) throw new Error('The UI server gave an invalid ticket.');
   await openWindow(`http://${HOSTNAME}:${port}/open?ticket=${reply.ticket}`);
@@ -69,9 +71,10 @@ async function startServer({ pipe, serverArgs, logFile, timeoutMs }) {
   }
 
   let giveUpAt = Date.now() + timeoutMs;
+  let child;
   const log = fs.openSync(logFile, 'a');
   try {
-    const child = spawn(process.execPath, serverArgs, {
+    child = spawn(process.execPath, serverArgs, {
       cwd: logDir, // Windows would lock the folder this command was run in
       detached: true,
       windowsHide: true,
@@ -85,13 +88,22 @@ async function startServer({ pipe, serverArgs, logFile, timeoutMs }) {
     fs.closeSync(log);
   }
 
+  // It is never ended from here: it can get ready at the last moment, and
+  // another launch may be using it by then.
+  const isRunning = () => child.exitCode === null && child.signalCode === null;
   while (Date.now() < giveUpAt) {
     await sleep(ASK_EVERY_MS);
-    const reply = await askUi(pipe, 'ticket');
+    const reply = await askUi(pipe, 'ticket', logFile).catch(e => {
+      if (e.code === 'NO_ANSWER' && isRunning()) e.message += `\nThis command started process ${child.pid}, which is still running.`;
+      throw e;
+    });
     if (reply) return reply;
   }
+  const what = isRunning()
+    ? `The UI server did not start in time. It is still running, as process ${child.pid}. Try again in a moment, or end that process.`
+    : 'The UI server did not start.';
   const lines = fs.readFileSync(logFile).subarray(logStart).toString().trimEnd().split(/\r?\n/);
-  throw new Error(`The UI server did not start. The end of its log, ${logFile}:\n${lines.slice(-LOG_LINES_SHOWN).join('\n')}`);
+  throw new Error(`${what} The end of its log, ${logFile}:\n${lines.slice(-LOG_LINES_SHOWN).join('\n')}`);
 }
 
 // Edge and Chrome can show a page as an app: no tabs and no address bar.
@@ -112,12 +124,12 @@ async function openWindow(url) {
 }
 
 async function stopUi(ask) {
-  if (!await ask(UI_PIPE, 'stop')) {
+  if (!await ask(UI_PIPE, 'stop', LOG_FILE)) {
     console.log('The UI server is not running.');
     return;
   }
   const giveUpAt = Date.now() + STOP_MS;
-  while (await ask(UI_PIPE, 'stop')) {
+  while (await ask(UI_PIPE, 'stop', LOG_FILE)) {
     if (Date.now() > giveUpAt) throw new Error('The UI server did not stop.');
     await sleep(ASK_EVERY_MS);
   }
@@ -145,7 +157,7 @@ export async function runUi(args, deps = {}) {
         pipe: UI_PIPE,
         port: PORT,
         serverArgs: [path.join(ROOT, 'src', 'ui', 'main.js')],
-        logFile: path.join(ROOT, 'logs', 'ui.log'),
+        logFile: LOG_FILE,
         openWindow,
       });
     } else {

@@ -21,6 +21,7 @@ const server = createUiServer({ port: Number(port), uiPipe, bridge, idleMs: 5000
 
 try {
   await server.start();
+  console.log('ready');
 } catch (e) {
   console.error(e.message);
   process.exitCode = 1;

@@ -120,8 +120,19 @@ test('askUi gives null when the server hangs up without an answer', async t => {
   assert.equal(await askUi(await fakePipe(t, sock => sock.end()), 'ticket'), null);
 });
 
-test('askUi fails when the server never answers', async t => {
-  await assert.rejects(askUi(await fakePipe(t, () => {}), 'ticket'), /does not answer/);
+test('a server that never answers is an error that names its log', async t => {
+  const lines = captureOutput(t);
+  const { options, urls } = await setup(t);
+  const pipe = await fakePipe(t, () => {});
+  const message = logFile => `The UI server is running but does not answer. Its log is ${logFile}`;
+  const realLog = fileURLToPath(new URL('../logs/ui.log', import.meta.url));
+  await Promise.all([
+    assert.rejects(openUi({ ...options, pipe }), { message: message(options.logFile) }),
+    runUi(['stop'], { askUi: askOn(pipe) }).then(code => assert.equal(code, 1)),
+  ]);
+  assert.deepEqual(lines, [message(realLog)]);
+  assert.deepEqual(urls, []);
+  assert.equal(fs.existsSync(options.logFile), false); // nothing was started
 });
 
 test('a server that may not be reached gives the admin terminal message', async t => {
@@ -197,10 +208,30 @@ test('only what this launch logged is shown', async t => {
   await assert.rejects(openUi(options), e => /^pid \d+$/m.test(e.message) && !e.message.includes('earlier'));
 });
 
-test('server that does not get ready in time: fails with its log', async t => {
-  const { options, urls } = await setup(t, { script: `console.log('still busy'); setTimeout(() => {}, 5000);` });
-  await assert.rejects(openUi({ ...options, timeoutMs: 3000 }), /still busy/);
+// Ending it could end a server that another launch has just begun to use.
+test('server that does not get ready in time: left running, with its PID and log in the error', async t => {
+  const { options, urls, pids } = await setup(t, { script: `console.log('still busy'); setTimeout(() => {}, 8000);` });
+  await assert.rejects(openUi({ ...options, timeoutMs: 3000 }), e => {
+    const [pid] = pids();
+    assert.ok(e.message.startsWith(`The UI server did not start in time. It is still running, as process ${pid}. `), e.message);
+    assert.match(e.message, /still busy/);
+    assert.equal(isAlive(pid), true);
+    return true;
+  });
   assert.deepEqual(urls, []);
+});
+
+test('a started server that opens its pipe but never answers: its PID and log are in the error', async t => {
+  const { options, pids } = await setup(t, {
+    script: `import net from 'node:net';
+      net.createServer(sock => sock.on('error', () => {})).listen(process.argv[2]);
+      setTimeout(() => process.exit(), 10000);`,
+  });
+  await assert.rejects(openUi({ ...options, serverArgs: [...options.serverArgs, options.pipe] }), e => {
+    assert.equal(e.message, `The UI server is running but does not answer. Its log is ${options.logFile}\n`
+      + `This command started process ${pids()[0]}, which is still running.`);
+    return true;
+  });
 });
 
 test('two launches at once both open a window and leave one server', async t => {
@@ -208,6 +239,8 @@ test('two launches at once both open a window and leave one server', async t => 
     const ui = await setup(t);
     const results = await Promise.allSettled([openUi(ui.options), openUi(ui.options)]);
     const failed = results.find(result => result.status === 'rejected');
+    // If one of the two servers got the port, nothing else had taken it.
+    if (failed && /^ready$/m.test(ui.readLog())) assert.fail(new Error('a launch lost against the other one', { cause: failed.reason }));
     if (failed) throw failed.reason;
     return ui;
   });
@@ -299,9 +332,9 @@ test('--from-shortcut waits for a key after a failure, so the reason can be read
 });
 
 // The real askUi, on a test pipe instead of the real one.
-const askOn = pipe => (given, cmd) => {
+const askOn = pipe => (given, ...rest) => {
   assert.equal(given, UI_PIPE);
-  return askUi(pipe, cmd);
+  return askUi(pipe, ...rest);
 };
 
 test('stop stops the server, and returns when it is gone', async t => {

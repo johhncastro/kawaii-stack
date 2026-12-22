@@ -52,6 +52,7 @@ export class Bridge extends EventEmitter {
     this.domains = domains;
     this.run = randomUUID();   // tells pages that the numbers of the actions start over
     this.online = false;       // connected, and the first snapshot has arrived
+    this.snapshotAt = 0;       // when the last one arrived, by performance.now()
     this.statuses = new Map(); // id -> latest daemon status, in the daemon's order
     this.actions = new Map();  // id -> latest action
     this.lastN = 0;
@@ -62,6 +63,7 @@ export class Bridge extends EventEmitter {
     this.client = new IpcClient({ pipePath });
     this.client.on('snapshot', ({ services }) => {
       this.online = true;
+      this.snapshotAt = performance.now();
       this.statuses = new Map(services.map(s => [s.id, s]));
       for (const id of this.watched) this._judge(id);
       this._changed();
@@ -93,6 +95,8 @@ export class Bridge extends EventEmitter {
     return {
       run: this.run,
       online: this.online,
+      // In ms, so that a page can tell how old this is without comparing clocks.
+      age: this.online ? Math.round(performance.now() - this.snapshotAt) : 0,
       services,
       summary: summarize(services),
       actions: [...this.actions.values()],

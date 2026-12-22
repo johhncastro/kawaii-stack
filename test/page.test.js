@@ -951,6 +951,29 @@ browserTest('Back and Forward move between the pages; the main page keeps its sc
   await service.shows('e');
 });
 
+browserTest('the heading of a service page shows a focus ring after a key press, not after a mouse click', async t => {
+  const { page, label, inRow } = await open(t, [svc('robot')]);
+  await label('robot', 'healthy');
+  const service = servicePage(page);
+  const ring = () => page.eval(`(h1 => {
+    const { outlineStyle, outlineWidth, outlineOffset } = getComputedStyle(h1);
+    const reach = parseFloat(outlineWidth) + parseFloat(outlineOffset);
+    const room = document.querySelector('.service .state').getBoundingClientRect().top - h1.getBoundingClientRect().bottom;
+    return { focused: h1 === document.activeElement, style: outlineStyle, clear: reach < room };
+  })(document.querySelector('.service h1'))`);
+
+  await page.click(...await inRow('robot', '(({ left, top, height }) => [left + 5, top + height / 2])(row.querySelector(".name").getBoundingClientRect())'));
+  await service.shows('robot');
+  assert.deepEqual({ ...await ring(), clear: null }, { focused: true, style: 'none', clear: null });
+  await page.eval('location.hash = ""');
+  await label('robot', 'healthy');
+
+  await inRow('robot', 'row.querySelector(".acts button:last-child").focus()');
+  await page.press('Enter');
+  await service.shows('robot');
+  assert.deepEqual(await ring(), { focused: true, style: 'solid', clear: true });
+});
+
 browserTest('the service page fits in 480 px', async t => {
   const long = 'a-very-long-service-name-without-any-spaces-'.repeat(3) + 'x';
   const { page, label } = await open(t, [
@@ -1028,6 +1051,28 @@ browserTest('daemon gone: "status unknown", no uptimes, buttons disabled, spec w
   assert.match(await colour(), /gradient/);
   assert.match(await inRow('robot', 'row.querySelector(".up").textContent'), /^up /);
   assert.deepEqual(await page.eval('[...document.querySelectorAll(".cut")].map(row => row.dataset.id)'), ['bad']);
+});
+
+browserTest('daemon gone: the note about a failed build stays, with its link; other notes do not', async t => {
+  const { daemon, page, label, click, inRow } = await open(t, [site('shop', 4101, { build: build('exit 1') }), svc('broken', crashed)]);
+  await label('shop', 'healthy');
+  await label('broken', 'failed');
+  const notes = id => inRow(id, '[...row.querySelectorAll(".notes > *, .notes + a")].filter(el => el.checkVisibility()).map(el => el.textContent)');
+  assert.deepEqual(await notes('shop'), [BUILD_FAILED]);
+  assert.deepEqual(await notes('broken'), ['gave up after 0 restarts']);
+  await daemon.kill();
+  await isUnknown(page, DAEMON_GONE);
+  assert.deepEqual(await notes('shop'), [BUILD_FAILED]);
+  assert.deepEqual(await notes('broken'), []);
+
+  await click('shop', BUILD_FAILED);
+  const service = servicePage(page);
+  await service.shows('shop');
+  await service.label('unknown');
+  assert.deepEqual(await service.texts('.notes > *'), [BUILD_FAILED]);
+  await page.eval('location.hash = "#/broken"');
+  await service.shows('broken');
+  assert.deepEqual(await service.texts('.notes > *'), []);
 });
 
 browserTest('a service page opened while the daemon is down shows the daemon message, then recovers', async t => {
@@ -1136,6 +1181,20 @@ browserTest('no news for 10 seconds: "status unknown", until news arrives', asyn
   assert.equal(await textOf(page, 'h1'), '1 of 1 healthy');
 });
 
+browserTest('the 10 seconds count from the last news from the daemon, not from the UI server', async t => {
+  const { page, bridge, label } = await open(t, [svc('robot')]);
+  await label('robot', 'healthy');
+  // The daemon falls silent, and 6 seconds later the UI server does too.
+  bridge.client.removeAllListeners('snapshot');
+  const since = Date.now();
+  await sleep(6000);
+  assert.equal(await textOf(page, 'h1'), '1 of 1 healthy');
+  muteStreams(t);
+  await isUnknown(page, UI_GONE);
+  const ms = Date.now() - since;
+  assert.ok(ms > 7000 && ms < 13000, `after ${ms} ms`); // the last snapshot was up to 2 s old
+});
+
 browserTest('before the first state arrives the page says nothing for 2 seconds', async t => {
   const { page, link } = await open(t, [svc('robot')]);
   const muted = muteStreams(t);
@@ -1194,8 +1253,11 @@ browserTest('sixth window says too many kawaii-stack windows are open', async t 
   await sleep(1500);
   assert.equal(await textOf(sixth, '.top p'), TOO_MANY);
   streams.pop().destroy();
-  await sleep(200);
-  await sixth.eval(`${tryAgain}.click()`);
-  await waitFor(async () => await textOf(sixth, 'h1') === '1 of 1 healthy');
+  // The server may notice only later that there is a place again.
+  await waitFor(async () => {
+    await sixth.eval(`(button => { if (button.checkVisibility()) button.click(); })(${tryAgain})`);
+    await sleep(500); // another click would drop the connection it is making
+    return await textOf(sixth, 'h1') === '1 of 1 healthy';
+  }, 20000);
   assert.equal(await sixth.eval(`${tryAgain}.checkVisibility()`), false);
 });

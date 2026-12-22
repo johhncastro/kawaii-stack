@@ -38,7 +38,7 @@ const unknown = view => ({
   pid: null,
   restarts: null,
   lastExit: null,
-  notes: [],
+  notes: view.notes.filter(note => note.logs), // a failed build stays failed
   offers: [],
   confirm: {},
 });
@@ -64,7 +64,7 @@ function render() {
     return;
   }
   // It is only not listed while there is a problem, see route().
-  const view = viewOf(pageId) ?? unknown({ id: pageId, title: pageId, type: null, port: null, hasBuild: false });
+  const view = viewOf(pageId) ?? unknown({ id: pageId, title: pageId, type: null, port: null, hasBuild: false, notes: [] });
   renderService(root, { ...view, color: colorOf(state.services, pageId), action: actionOf(state, pageId) }, ui, handlers);
 }
 
@@ -146,7 +146,7 @@ function onState(next) {
   quiet = false;
   triedFull = false;
   clearTimeout(staleTimer);
-  staleTimer = setTimeout(onSilence, STALE_MS);
+  staleTimer = setTimeout(onSilence, STALE_MS - next.age);
   update(results);
 }
 
@@ -244,6 +244,9 @@ root.addEventListener('click', e => {
   e.preventDefault();
   e.stopPropagation();
 }, { capture: true });
+// After a mouse click, a page that opens needs no ring to show where the focus is.
+document.addEventListener('pointerdown', () => document.body.classList.add('pointing'), { capture: true });
+document.addEventListener('keydown', () => document.body.classList.remove('pointing'), { capture: true });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && ui.prompt) handlers.cancel();
 });
