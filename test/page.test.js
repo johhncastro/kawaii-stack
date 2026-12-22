@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -13,7 +14,11 @@ import { edgeMissing, openPage } from './cdp.js';
 const PUBLIC = new URL('../src/ui/public/', import.meta.url);
 
 const RESTART_BUILDS = 'Offline while it restarts. If its code changed since the last build, it rebuilds first and stays offline until that finishes. If that build fails, it may stay offline.';
+const STAYS_STOPPED = 'Stays stopped until you start it again or this machine restarts.';
 const BUILD_FAILED = 'Last build failed. Your latest code is not live';
+
+const DAEMON_GONE = "Can't reach the kawaii-stack daemon. If this lasts more than a minute, start the KawaiiStack scheduled task.";
+const UI_GONE = 'Disconnected. Open kawaii-stack again from the Start menu.';
 
 // ---- helpers ----------------------------------------------------------
 
@@ -28,23 +33,17 @@ const crashed = { ...CRASHES, restart: { maxConsecutive: 0 } };
 const retrying = { ...CRASHES, restart: { backoffBaseMs: 600000, backoffMaxMs: 600000 } };
 const build = buildCmd => ({ mode: 'test', projectDir: os.tmpdir(), marker: 'kawaii-stack-test-no-such-file', buildCmd });
 
-// A test daemon with these services, a UI server for it, and a signed-in page.
-// `acts` collects every action that reaches the server.
-async function open(t, services, { domains = {}, ...size } = {}) {
-  const daemon = await startDaemon(services);
-  t.after(() => daemon.stop());
-  assert.notEqual(daemon.pipePath, PIPE_PATH);
-
-  const acts = [];
-  let bridge;
-  let port;
-  let uiPipe;
+// A UI server for the daemon on this pipe, or on `port` instead of the one that
+// was there before. `acts` collects every action that reaches it.
+async function startUi(t, pipePath, { domains = {}, port: givenPort } = {}) {
+  assert.notEqual(pipePath, PIPE_PATH);
   for (let attempt = 1; ; attempt++) {
-    port = await freePort();
-    uiPipe = uniquePipe();
+    const port = givenPort ?? await freePort();
+    const uiPipe = uniquePipe();
     assert.notEqual(port, PORT);
     assert.notEqual(uiPipe, UI_PIPE);
-    bridge = new Bridge({ pipePath: daemon.pipePath, domains: new Map(Object.entries(domains)) });
+    const bridge = new Bridge({ pipePath, domains: new Map(Object.entries(domains)) });
+    const acts = [];
     const act = bridge.act.bind(bridge);
     bridge.act = (id, action) => {
       acts.push([id, action]);
@@ -54,16 +53,29 @@ async function open(t, services, { domains = {}, ...size } = {}) {
     t.after(() => server.stop());
     try {
       await server.start();
-      break;
     } catch (e) {
       // Another process can grab the port between freePort() and here.
       if (attempt === 5 || !/in use/.test(e.message)) throw e;
+      continue;
     }
+    // The address that `stack ui` would open.
+    const link = async () => `http://${HOSTNAME}:${port}/open?ticket=${(await askUi(uiPipe, 'ticket')).ticket}`;
+    return { bridge, acts, port, server, link };
   }
+}
 
-  const { ticket } = await askUi(uiPipe, 'ticket');
-  const page = await openPage(`http://${HOSTNAME}:${port}/open?ticket=${ticket}`, size);
+async function openWindow(t, url, size) {
+  const page = await openPage(url, size);
   t.after(() => page.close());
+  return page;
+}
+
+// A test daemon with these services, a UI server for it, and a signed-in page.
+async function open(t, services, { domains, ...size } = {}) {
+  const daemon = await startDaemon(services);
+  t.after(() => daemon.stop());
+  const { bridge, acts, port, server, link } = await startUi(t, daemon.pipePath, { domains });
+  const page = await openWindow(t, await link(), size);
   await waitFor(() => page.eval('!!document.querySelector(".row")'));
 
   // Evaluates an expression in which `row` is the row of that service.
@@ -85,7 +97,36 @@ async function open(t, services, { domains = {}, ...size } = {}) {
     const before = await uptimes();
     await waitFor(async () => await uptimes() !== before);
   };
-  return { page, bridge, acts, inRow, label, buttons, click, doubleClick, promptText, messages, message, nextUpdate };
+  return { daemon, port, server, link, page, bridge, acts, inRow, label, buttons, click, doubleClick, promptText, messages, message, nextUpdate };
+}
+
+// What is on a service page.
+function servicePage(page) {
+  const texts = selector => page.eval(`[...document.querySelectorAll('.service ${selector}')].filter(el => el.checkVisibility()).map(el => el.textContent)`);
+  return {
+    texts,
+    shows: title => waitFor(async () => (await texts('h1'))[0] === title),
+    label: word => waitFor(async () => (await texts('.state'))[0] === word),
+    buttons: () => page.eval(`[...document.querySelectorAll('.service .acts button')].map(b => b.textContent + (b.disabled ? ' (off)' : ''))`),
+    facts: async () => {
+      const values = await texts('dd');
+      return Object.fromEntries((await texts('dt')).map((name, i) => [name, values[i]]));
+    },
+    click: text => page.eval(`[...document.querySelectorAll('.service :is(a, button)')]
+      .find(el => el.textContent === ${JSON.stringify(text)} && el.checkVisibility()).click()`),
+    lines: () => page.eval('[...document.querySelectorAll(".log > div")].map(line => [...line.children].map(cell => cell.textContent))'),
+  };
+}
+
+// Takes the place of the log view that is opened next.
+function fakeLog(bridge) {
+  const log = {};
+  bridge.openLog = (id, { onReset, onLine }) => {
+    Object.assign(log, { reset: onReset, line: onLine });
+    onReset([]);
+    return () => {};
+  };
+  return log;
 }
 
 const textOf = (page, selector) => page.eval(`document.querySelector(${JSON.stringify(selector)}).textContent`);
@@ -623,4 +664,516 @@ browserTest('the terminal cat smiles when all is well, and blinks', async t => {
   await page.eval('window.blinked = false');
   await sleep(6000);
   assert.equal(await page.eval('window.blinked'), false);
+});
+
+// ---- service page -----------------------------------------------------
+
+browserTest('clicking a row opens its page with facts and the last lines', async t => {
+  const { daemon, page, bridge, inRow, label } = await open(t, [
+    site('shop', 4101, { args: ['--print', 'hello from shop'] }), svc('broken', crashed),
+  ], { domains: { shop: 'shop.example' } });
+  await label('shop', 'healthy');
+  await label('broken', 'failed');
+  await inRow('shop', 'row.querySelector(".state").click()');
+  const service = servicePage(page);
+  await service.shows('shop.example');
+  assert.equal(await page.eval('location.hash'), '#/shop');
+  const [{ pid, tooltip }] = bridge.current().services;
+  assert.deepEqual(await page.eval('(el => [el.textContent, el.title])(document.querySelector(".service .state"))'), ['healthy', tooltip]);
+  const { 'Up for': uptime, ...facts } = await service.facts();
+  assert.match(uptime, /^\d+s$/);
+  assert.deepEqual(facts, { Port: '4101', 'Process id': `${pid}`, 'Automatic restarts': '0', 'Name in commands': 'shop' });
+
+  await waitFor(async () => (await service.lines()).length >= 2);
+  const written = fs.readFileSync(path.join(daemon.dir, 'logs', 'shop.log'), 'utf8').trim().split('\n');
+  assert.deepEqual(await service.lines(), written.map(line => {
+    const [, time, text] = /^\[(.*?)\] (.*)$/.exec(line);
+    return [new Date(time).toTimeString().slice(0, 8), text];
+  }));
+  assert.equal((await service.lines()).at(-1)[1], 'hello from shop');
+
+  await service.click('Back to all services');
+  await inRow('broken', 'row.querySelector(".state").click()');
+  await service.shows('broken');
+  assert.deepEqual(await service.facts(), { 'Automatic restarts': '0', 'Last crash exit code': '1', 'Name in commands': 'broken' });
+  assert.deepEqual(await service.texts('.notes > *'), ['gave up after 0 restarts']);
+  await waitFor(async () => (await service.lines()).some(([, text]) => /exited unexpectedly/.test(text)));
+  assert.ok(!(await service.lines()).some(([, text]) => /hello from shop/.test(text)));
+});
+
+browserTest('a log line with <img src=x onerror=...> shows as text and runs nothing', async t => {
+  const nasty = '<img src=x onerror="window.hacked = 1"><script>window.hacked = 1</script>';
+  const { page, label, click } = await open(t, [svc('a', { args: ['--print', nasty] })]);
+  await label('a', 'healthy');
+  await click('a', 'Logs');
+  const service = servicePage(page);
+  await waitFor(async () => (await service.lines()).some(([, text]) => text === nasty));
+  assert.equal(await page.eval('document.querySelectorAll("img, .log script").length'), 0);
+  await sleep(200);
+  assert.equal(await page.eval('window.hacked'), undefined);
+});
+
+browserTest('only a time from the daemon goes to the first column', async t => {
+  const { page, bridge, label, click } = await open(t, [svc('a')]);
+  await label('a', 'healthy');
+  const log = fakeLog(bridge);
+  await click('a', 'Logs');
+  await waitFor(() => log.reset);
+  log.reset(['[2026-12-22T10:20:30.456Z] [build] ok', 'no time', '[build] text', '[2026-99-99T10:20:30.456Z] odd', '']);
+  const service = servicePage(page);
+  await waitFor(async () => (await service.lines()).length === 5);
+  assert.deepEqual(await service.lines(), [
+    [new Date('2026-12-22T10:20:30.456Z').toTimeString().slice(0, 8), '[build] ok'],
+    ['', 'no time'], ['', '[build] text'], ['', '[2026-99-99T10:20:30.456Z] odd'], ['', ''],
+  ]);
+});
+
+const FOLLOWING = 'Following live. Scroll up to pause.';
+const fromBottom = page => page.eval('(log => log.scrollHeight - log.scrollTop - log.clientHeight)(document.querySelector(".log"))');
+
+browserTest('follows new lines; scrolling up pauses and shows "Jump to latest"', async t => {
+  const { page, label, click } = await open(t, [svc('a', { args: ['--spam', '1'] })]);
+  await label('a', 'healthy');
+  await click('a', 'Logs');
+  const service = servicePage(page);
+  const count = async () => (await service.lines()).length;
+  const more = async () => {
+    const before = await count();
+    await waitFor(async () => await count() > before + 20);
+  };
+  await waitFor(async () => await count() > 100);
+  await more();
+  assert.ok(await fromBottom(page) < 2);
+  assert.deepEqual(await service.texts('.live span'), [FOLLOWING]);
+  assert.deepEqual(await service.texts('.live button'), []);
+
+  await page.eval('document.querySelector(".log").focus()');
+  await page.press('PageUp'); // so the keyboard can scroll it
+  await waitFor(async () => (await service.texts('.live button')).join() === 'Jump to latest');
+  assert.notDeepEqual(await service.texts('.live span'), [FOLLOWING]);
+  await sleep(500); // the end of a smooth scroll
+  const top = await page.eval('document.querySelector(".log").scrollTop');
+  await more();
+  assert.equal(await page.eval('document.querySelector(".log").scrollTop'), top);
+  assert.ok(await fromBottom(page) > 100);
+
+  await service.click('Jump to latest');
+  await more();
+  assert.ok(await fromBottom(page) < 2);
+  assert.deepEqual(await service.texts('.live span'), [FOLLOWING]);
+  assert.deepEqual(await service.texts('.live button'), []);
+
+  await page.eval('document.querySelector(".log").scrollTop = 0');
+  await waitFor(async () => (await service.texts('.live button')).length);
+  await page.eval('document.querySelector(".live button").focus()');
+  await page.press('Enter');
+  assert.equal(await page.eval('document.activeElement === document.querySelector(".log")'), true);
+  await page.eval('document.querySelector(".log").scrollTop = 0');
+  await waitFor(async () => (await service.texts('.live button')).length);
+  await page.press('End'); // scrolling down again is enough too
+  await waitFor(async () => (await service.texts('.live span'))[0] === FOLLOWING);
+  await more();
+  assert.ok(await fromBottom(page) < 2);
+});
+
+browserTest('keeps at most 2000 lines on the page', async t => {
+  const { page, bridge, label, click } = await open(t, [svc('a')]);
+  await label('a', 'healthy');
+  const log = fakeLog(bridge);
+  await click('a', 'Logs');
+  await waitFor(() => log.reset);
+  let n = 0;
+  const add = count => { for (let i = 0; i < count; i++) log.line(`line ${++n}`); };
+  log.reset(Array.from({ length: 200 }, () => `line ${++n}`));
+  const service = servicePage(page);
+  const shown = async () => (await service.lines()).map(([, text]) => Number(text.slice(5)));
+  const upTo = last => waitFor(async () => (await shown()).at(-1) === last);
+  add(1700);
+  await upTo(1900);
+  assert.equal((await shown()).length, 1900);
+  add(300);
+  await upTo(2200);
+  assert.deepEqual(await shown(), Array.from({ length: 2000 }, (_, i) => 201 + i));
+  assert.ok(await fromBottom(page) < 2);
+
+  // Reading older lines: they stay in place while others go away above them.
+  await page.eval('document.querySelector(".log").scrollTop = 5000');
+  await waitFor(async () => (await service.texts('.live button')).length);
+  const placeOf = text => page.eval(`[...document.querySelectorAll('.log > div')].find(line => line.lastChild.textContent === '${text}').getBoundingClientRect().top`);
+  const place = await placeOf('line 500');
+  add(100);
+  await upTo(2300);
+  assert.equal((await shown()).length, 2000);
+  assert.ok(Math.abs(await placeOf('line 500') - place) < 2);
+  add(5000); // more than fits at once
+  await upTo(7300);
+  assert.deepEqual(await shown(), Array.from({ length: 2000 }, (_, i) => 5301 + i));
+});
+
+browserTest('log lines are added once per frame, not one by one', async t => {
+  const { page, bridge, label, click } = await open(t, [svc('a')]);
+  await label('a', 'healthy');
+  const log = fakeLog(bridge);
+  await page.eval('window.frames_ = []; window.requestAnimationFrame = callback => frames_.push(callback)');
+  await click('a', 'Logs');
+  await waitFor(() => log.reset);
+  log.reset(['first']);
+  for (let i = 0; i < 500; i++) log.line(`line ${i}`);
+  log.line('last');
+  // An event that was sent later has been handled, so the lines have too.
+  bridge.actions.set('a', { n: 1, id: 'a', action: 'build', phase: 'failed', message: 'later' });
+  bridge.emit('state', bridge.current());
+  const service = servicePage(page);
+  await waitFor(async () => (await service.texts('.message p')).includes('later'));
+  assert.equal((await service.lines()).length, 0);
+  assert.equal(await page.eval('frames_.length'), 1);
+  await page.eval('frames_.pop()()');
+  assert.equal((await service.lines()).length, 502);
+});
+
+browserTest('Build is shown only when the service has a build step', async t => {
+  const slow = { health: { mode: 'process', healthyAfterMs: 60000 } };
+  const { page, bridge, label } = await open(t, [
+    svc('built', { build: build('exit 0') }), svc('plain'), svc('off', { enabled: false, build: build('exit 0') }),
+    svc('retry', retrying), svc('slow', slow),
+  ]);
+  const service = servicePage(page);
+  for (const [id, word, expected] of [
+    ['built', 'healthy', ['Build', 'Restart', 'Stop']],
+    ['plain', 'healthy', ['Restart', 'Stop']],
+    ['off', 'disabled', ['Build', 'Start']],
+    ['retry', 'crashed, retrying', ['Restart', 'Stop']],
+    ['slow', 'starting', ['Restart (off)', 'Stop']],
+  ]) {
+    await page.eval('location.hash = ""');
+    await label(id, word);
+    await page.eval(`location.hash = '#/${id}'`);
+    await service.shows(id);
+    assert.deepEqual(await service.buttons(), expected, id);
+  }
+  // Something that was started from here can be stopped before it is up.
+  bridge.act('slow', 'stop');
+  await service.label('stopped');
+  await waitFor(async () => (await service.buttons()).join() === 'Start');
+  await service.click('Start');
+  await service.label('starting');
+  assert.equal(bridge.current().actions[0].phase, 'working');
+  await waitFor(async () => (await service.buttons()).join() === 'Restart (off),Stop');
+  await service.click('Stop');
+  await service.click('Stop slow');
+  await service.label('stopped');
+});
+
+browserTest('Stop and Build ask first with the spec wording; a failed action shows its reason until dismissed', async t => {
+  const BUILD = "Rebuilds, then restarts if the build works. A site may show errors while it builds. If the build fails, don't restart it until a build succeeds.";
+  const { page, acts, label, nextUpdate } = await open(t, [
+    tunnel(), site('shop', 4101, { build: build('exit 1') }),
+  ], { domains: { shop: 'shop.example' } });
+  await label('cf-main', 'healthy');
+  await label('shop', 'healthy');
+  const service = servicePage(page);
+  const focusIsOnLog = () => page.eval('document.activeElement === document.querySelector(".log")');
+
+  await page.eval('location.hash = "#/cf-main"');
+  await service.shows('Tunnel');
+  await service.click('Stop');
+  assert.deepEqual(await service.texts('.ask p > *'), ['Stop the tunnel?', 'ALL public sites go offline until you start it again or this machine restarts.']);
+  await page.eval('location.hash = "#/shop"'); // closes it
+  await service.shows('shop.example');
+  assert.deepEqual(await service.texts('.ask'), []);
+
+  await service.click('Stop');
+  assert.deepEqual(await service.texts('.ask p > *'), ['Stop shop.example?', STAYS_STOPPED]);
+  await page.press('Escape');
+  assert.deepEqual(await service.texts('.ask'), []);
+  assert.equal(await page.eval('document.activeElement.textContent'), 'Stop');
+  assert.deepEqual(acts, []);
+
+  await service.click('Build');
+  assert.deepEqual(await service.texts('.ask p > *'), ['Build shop.example?', BUILD]);
+  assert.deepEqual(await service.texts('.ask button'), ['Build shop.example', 'Cancel']);
+  await service.click('Build shop.example');
+  assert.equal(await focusIsOnLog(), true);
+  await waitFor(async () => (await service.texts('.message p')).join() === 'The build failed');
+  assert.deepEqual(await service.texts('.notes > *'), [BUILD_FAILED]);
+  await service.click('Back to all services');
+  await nextUpdate();
+  await page.eval('history.back()');
+  await service.shows('shop.example');
+  assert.deepEqual(await service.texts('.message p'), ['The build failed']);
+  await service.click('Dismiss');
+  assert.deepEqual(await service.texts('.message p'), []);
+
+  await service.click('Stop');
+  await service.click('Stop shop.example');
+  await service.label('stopped');
+  await waitFor(async () => (await service.buttons()).join() === 'Build,Start');
+  assert.deepEqual(acts, [['shop', 'build'], ['shop', 'stop']]);
+  assert.equal(await focusIsOnLog(), true);
+});
+
+browserTest('#/nope goes to the main page and does not reload', async t => {
+  const { page, link, label } = await open(t, [svc('a')]);
+  await label('a', 'healthy');
+  await page.eval('window.stayed = true');
+  for (const hash of ['#/nope', '#/__proto__', '#/%E0%A4%A', '#/', '#nope']) {
+    await page.eval(`location.hash = '${hash}'`);
+    await waitFor(() => page.eval('location.hash === "" && !!document.querySelector(".row")'));
+    assert.equal(await page.eval('window.stayed'), true, hash);
+  }
+  const other = await page.openTab(`${await link()}#/nope`);
+  await waitFor(() => other.eval('location.hash === "" && document.querySelector("h1")?.textContent === "1 of 1 healthy"'));
+});
+
+browserTest('Back and Forward move between the pages; the main page keeps its scroll position and focus', async t => {
+  const { page, label, inRow } = await open(t, ['a', 'b', 'c', 'd', 'e', 'f'].map(id => svc(id)), { height: 400 });
+  await label('e', 'healthy');
+  const service = servicePage(page);
+  const onMain = () => waitFor(() => page.eval('!!document.querySelector(".row")'));
+  await page.eval('scrollTo(0, 230)');
+  await inRow('e', 'row.querySelector(".acts button:last-child").focus({ preventScroll: true })');
+  await page.press('Enter');
+  await service.shows('e');
+  assert.equal(await page.eval('scrollY'), 0);
+  assert.equal(await page.eval('document.activeElement.textContent'), 'e'); // the heading
+  await page.eval('history.back()');
+  await onMain();
+  assert.equal(await page.eval('scrollY'), 230);
+  assert.deepEqual(await focused(page), ['e', 'Logs']);
+  await page.eval('history.forward()');
+  await service.shows('e');
+  await waitFor(async () => (await service.lines()).length);
+  await service.click('Back to all services');
+  await onMain();
+  await sleep(300); // the browser's own scrolling would be over by then
+  assert.equal(await page.eval('scrollY'), 230);
+  await page.eval('history.go(-1)');
+  await service.shows('e');
+});
+
+browserTest('the service page fits in 480 px', async t => {
+  const long = 'a-very-long-service-name-without-any-spaces-'.repeat(3) + 'x';
+  const { page, label } = await open(t, [
+    site(long, 4101, { args: ['--print', 'x'.repeat(500)], build: build('exit 1') }), svc('robot', retrying),
+  ], { width: 480 });
+  await label(long, 'healthy');
+  const service = servicePage(page);
+  const check = async what => {
+    assert.ok(await page.eval('document.scrollingElement.scrollWidth') <= 480, what);
+    assert.equal(await page.eval('(log => log.scrollWidth <= log.clientWidth)(document.querySelector(".log"))'), true, what);
+    assert.deepEqual(await textOutsideItsBox(page), [], what);
+  };
+  await page.eval(`location.hash = '#/${long}'`);
+  await service.shows(long);
+  await waitFor(async () => (await service.lines()).some(([, text]) => text.length === 500));
+  await check('page');
+  await service.click('Build');
+  await check('prompt');
+  await service.click(`Build ${long}`);
+  await waitFor(async () => (await service.texts('.message p')).length);
+  await check('message');
+});
+
+// ---- lost connections -------------------------------------------------
+
+// Nothing on the page may look as if it is known to be fine.
+async function assertUnknown(page, message) {
+  assert.equal(await textOf(page, 'h1'), 'status unknown');
+  assert.equal(await textOf(page, '.top p'), message);
+  const rows = await page.eval(`[...document.querySelectorAll('.row')].map(row => ({
+    word: row.querySelector('.state').textContent, tooltip: row.querySelector('.state').title, up: row.querySelector('.up').textContent,
+    notes: row.querySelector('.notes').textContent, on: [...row.querySelectorAll('.acts button:enabled')].map(b => b.textContent).join(),
+  }))`);
+  for (const { word, up, notes, on, tooltip } of rows) {
+    assert.deepEqual({ word, up, notes, on }, { word: 'unknown', up: '', notes: '', on: 'Logs' });
+    assert.doesNotMatch(tooltip, /started|running|answered/i);
+  }
+  assert.doesNotMatch(await page.eval('document.body.innerText'), /healthy|online|failed|\bup \d/i);
+  assert.equal(await page.eval('document.querySelectorAll(".ok, .cut, .dimmed, .ask, .eyes.happy").length'), 0);
+  assert.match(await textOf(page, '.sitter'), /o\.o|-\.-/);
+}
+const isUnknown = (page, message) => waitFor(async () => await textOf(page, 'h1') === 'status unknown' && await textOf(page, '.top p') === message, 20000);
+
+browserTest('daemon gone: "status unknown", no uptimes, buttons disabled, spec wording; recovers by itself', async t => {
+  const services = [
+    tunnel(), site('shop', 4101), site('bad', 4102, crashed), svc('robot'),
+    svc('slow', { enabled: false, health: { mode: 'process', healthyAfterMs: 60000 } }),
+  ];
+  const { daemon, page, label, click, inRow, message } = await open(t, services, { domains: { shop: 'shop.example' } });
+  await label('robot', 'healthy');
+  await label('bad', 'failed');
+  await click('slow', 'Start');
+  await label('slow', 'starting');
+  await inRow('robot', 'row.querySelector(".acts button").focus()');
+  await page.press('Enter'); // opens a prompt
+  const colour = () => page.eval('getComputedStyle(document.querySelector(".tunnel .line")).backgroundImage');
+  assert.match(await colour(), /gradient/);
+  await daemon.kill();
+  await isUnknown(page, DAEMON_GONE);
+  await assertUnknown(page, DAEMON_GONE);
+  assert.equal(await colour(), 'none');
+  assert.deepEqual(await focused(page), ['robot', 'Logs']);
+  assert.deepEqual(await page.eval('[...document.querySelectorAll(".row .name")].map(name => name.textContent)'),
+    ['Tunnel', 'shop.example', 'bad', 'robot', 'slow']);
+  assert.equal(await message('slow'), 'Outcome unknown. The daemon did not reply.');
+  assert.equal(await textOf(page, '[role=status]'), `status unknown. ${DAEMON_GONE}\nslow: Outcome unknown. The daemon did not reply.`);
+  await sleep(2500); // an update from the server does not change that
+  await assertUnknown(page, DAEMON_GONE);
+
+  const next = await startDaemon(services, { pipePath: daemon.pipePath });
+  t.after(() => next.stop());
+  await label('robot', 'healthy');
+  await label('bad', 'failed');
+  await waitFor(async () => await textOf(page, 'h1') === '3 of 4 healthy');
+  assert.match(await colour(), /gradient/);
+  assert.match(await inRow('robot', 'row.querySelector(".up").textContent'), /^up /);
+  assert.deepEqual(await page.eval('[...document.querySelectorAll(".cut")].map(row => row.dataset.id)'), ['bad']);
+});
+
+browserTest('a service page opened while the daemon is down shows the daemon message, then recovers', async t => {
+  const pipePath = uniquePipe();
+  const { link } = await startUi(t, pipePath);
+  const page = await openWindow(t, `${await link()}#/a%2Fb`);
+  const service = servicePage(page);
+  await service.shows('a/b');
+  assert.deepEqual(await service.texts('.notice p > *'), ['status unknown', DAEMON_GONE]);
+  assert.deepEqual(await service.texts('.state'), ['unknown']);
+  assert.deepEqual((await service.buttons()).filter(text => !text.endsWith('(off)')), []);
+  assert.deepEqual(await service.facts(), { 'Name in commands': 'a/b' });
+  assert.ok(!(await service.texts('.live span')).includes(FOLLOWING));
+  await page.eval('window.stayed = true');
+
+  const services = [svc('a/b', { args: ['--print', 'hello'] })];
+  const daemon = await startDaemon(services, { pipePath });
+  t.after(() => daemon.stop());
+  await service.label('healthy');
+  assert.deepEqual(await service.texts('.notice'), []);
+  await waitFor(async () => (await service.lines()).at(-1)?.[1] === 'hello');
+  assert.deepEqual(await service.texts('.live span'), [FOLLOWING]);
+  assert.equal(await page.eval('window.stayed'), true);
+
+  await daemon.kill();
+  await service.label('unknown');
+  assert.deepEqual(await service.texts('.notice p > *'), ['status unknown', DAEMON_GONE]);
+  assert.deepEqual(await service.facts(), { 'Name in commands': 'a/b' });
+  assert.equal((await service.lines()).at(-1)[1], 'hello');
+  assert.doesNotMatch(await page.eval('document.body.innerText'), /healthy|following/i);
+});
+
+browserTest('UI server gone: "Disconnected. Open kawaii-stack again from the Start menu."', async t => {
+  const { daemon, server, page, label, click } = await open(t, [tunnel(), site('shop', 4101), svc('robot')]);
+  await label('robot', 'healthy');
+  await daemon.kill();
+  await isUnknown(page, DAEMON_GONE);
+  await server.stop();
+  await isUnknown(page, UI_GONE); // wins over the other message
+  await assertUnknown(page, UI_GONE);
+  await sleep(4000); // it has tried again
+  await assertUnknown(page, UI_GONE);
+  await click('robot', 'Logs');
+  const service = servicePage(page);
+  await service.shows('robot');
+  assert.deepEqual(await service.texts('.notice p > *'), ['status unknown', UI_GONE]);
+  assert.deepEqual(await service.texts('.state'), ['unknown']);
+  assert.deepEqual(await service.buttons(), ['Restart (off)', 'Stop (off)']);
+});
+
+browserTest('UI server back with a new session: the page recovers after a new ticket is opened in the same browser', async t => {
+  const { daemon, server, port, page, label, click } = await open(t, [svc('robot')]);
+  await label('robot', 'healthy');
+  await click('robot', 'Logs');
+  const service = servicePage(page);
+  await service.label('healthy');
+  await server.stop();
+  await service.label('unknown');
+  await page.eval('window.stayed = true');
+  const { link } = await startUi(t, daemon.pipePath, { port });
+  await sleep(7000); // time to notice it, but it does not know this window yet
+  assert.equal(await page.eval('window.stayed'), true);
+  assert.deepEqual(await service.texts('.notice p > *'), ['status unknown', UI_GONE]);
+  await page.openTab(await link());
+  await waitFor(() => page.eval('window.stayed === undefined && document.readyState === "complete"').catch(() => false));
+  await service.label('healthy'); // still the same page
+  await waitFor(async () => (await service.lines()).length);
+});
+
+// The server keeps every stream open, but sends nothing on them.
+const muteStreams = t => t.mock.method(http.ServerResponse.prototype, 'write', () => true).mock;
+
+browserTest('no news for 10 seconds: "status unknown", until news arrives', async t => {
+  const { page, label } = await open(t, [svc('robot')]);
+  await label('robot', 'healthy');
+  const muted = muteStreams(t);
+  const since = Date.now();
+  await isUnknown(page, UI_GONE);
+  const ms = Date.now() - since;
+  assert.ok(ms > 7000 && ms < 14000, `after ${ms} ms`); // the last state was up to 2 s old
+  await assertUnknown(page, UI_GONE);
+  muted.restore();
+  await label('robot', 'healthy');
+  assert.equal(await textOf(page, 'h1'), '1 of 1 healthy');
+});
+
+browserTest('before the first state arrives the page says nothing for 2 seconds', async t => {
+  const { page, link } = await open(t, [svc('robot')]);
+  const muted = muteStreams(t);
+  const other = await page.openTab(await link());
+  const seen = await waitFor(() => other.eval(`(h1 => h1
+    ? { at: performance.now(), text: h1.textContent } : null)(document.querySelector('h1'))`));
+  assert.ok(seen.at >= 2000, `after ${seen.at} ms`);
+  assert.equal(seen.text, 'status unknown');
+  assert.equal(await textOf(other, '.top p'), UI_GONE);
+  muted.restore();
+  await waitFor(async () => await textOf(other, 'h1') === '1 of 1 healthy');
+});
+
+browserTest('sixth window says too many kawaii-stack windows are open', async t => {
+  const TOO_MANY = 'Too many kawaii-stack windows are open. Close one of them, then try again.';
+  const { page, port, link, label } = await open(t, [svc('robot')]);
+  await label('robot', 'healthy');
+  const get = (address, cookie = '') => new Promise((resolve, reject) => {
+    const req = http.get({ host: '127.0.0.1', port, path: address, agent: false, headers: { host: `${HOSTNAME}:${port}`, cookie } }, resolve);
+    req.on('error', reject);
+    t.after(() => req.destroy());
+  });
+  const signedIn = await get((await link()).replace(/^.*(?=\/open)/, ''));
+  const cookie = signedIn.headers['set-cookie'][0].split(';')[0];
+  const streams = [];
+  const openStream = async () => {
+    const res = await get('/api/events', cookie);
+    res.on('error', () => {});
+    res.resume();
+    streams.push(res);
+  };
+  for (let i = 0; i < 3; i++) await openStream();
+
+  // The fifth can go from page to page, though that can briefly take two.
+  await page.eval(`{
+    window.said = [];
+    new MutationObserver(() => { if (document.body.innerText.includes('Too many')) said.push(1); }).observe(document.body, { childList: true, subtree: true, characterData: true });
+  }`);
+  await openStream();
+  const service = servicePage(page);
+  for (let i = 0; i < 5; i++) {
+    await page.eval('location.hash = "#/robot"');
+    await waitFor(async () => (await service.lines()).length);
+    await page.eval('location.hash = ""');
+  }
+  await label('robot', 'healthy');
+  assert.deepEqual(await page.eval('said'), []);
+
+  const sixth = await page.openTab(await link());
+  await waitFor(() => sixth.eval('!!document.querySelector("h1")'));
+  assert.equal(await textOf(sixth, 'h1'), 'status unknown');
+  assert.equal(await textOf(sixth, '.top p'), TOO_MANY);
+  const tryAgain = `[...document.querySelectorAll('button')].find(button => button.textContent === 'Try again')`;
+  assert.equal(await sixth.eval(`${tryAgain}.checkVisibility()`), true);
+  await sixth.eval(`${tryAgain}.click()`);
+  await sleep(1500);
+  assert.equal(await textOf(sixth, '.top p'), TOO_MANY);
+  streams.pop().destroy();
+  await sleep(200);
+  await sixth.eval(`${tryAgain}.click()`);
+  await waitFor(async () => await textOf(sixth, 'h1') === '1 of 1 healthy');
+  assert.equal(await sixth.eval(`${tryAgain}.checkVisibility()`), false);
 });

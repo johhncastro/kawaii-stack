@@ -39,6 +39,8 @@ const KEYS = {
   Tab: { code: 'Tab', windowsVirtualKeyCode: 9 },
   Enter: { code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' },
   Escape: { code: 'Escape', windowsVirtualKeyCode: 27 },
+  PageUp: { code: 'PageUp', windowsVirtualKeyCode: 33 },
+  End: { code: 'End', windowsVirtualKeyCode: 35 },
 };
 
 async function connect(url) {

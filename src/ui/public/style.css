@@ -9,6 +9,7 @@
   --amber: #ffcf7a;
   --coral: #ff8f9f;
   --pink: #ffafd7;
+  --deep: #1f122f;
   --grey-pipe: #56427a;
   --pipe: 16px;
   --pipe-left: 30px;
@@ -70,6 +71,7 @@ button:disabled { opacity: .5; cursor: default; }
 .top.warn h1 { color: var(--amber); }
 .top.bad h1 { color: var(--coral); }
 .top p { margin: 8px 0 22px; color: var(--soft); font-size: 17px; }
+.top button { margin: -6px 0 22px; }
 .sitter {
   position: relative;
   z-index: 3;
@@ -193,7 +195,7 @@ h2 span { margin-left: 10px; color: var(--soft); font-size: 15px; font-weight: 4
 /* ---- under a row: the prompt, and why an action did not work ---- */
 
 .below { display: flow-root; } /* or the margins in it would leave gaps in the pipe */
-.ask, .message {
+.ask, .message, .notice {
   position: relative;
   display: flex;
   flex-wrap: wrap;
@@ -205,14 +207,54 @@ h2 span { margin-left: 10px; color: var(--soft); font-size: 15px; font-weight: 4
   background: var(--plum);
   overflow-wrap: anywhere;
 }
-.ask p, .message p { flex: 1 1 200px; min-width: 0; }
+.ask p, .message p, .notice p { flex: 1 1 200px; min-width: 0; }
 .choices { flex-wrap: wrap; margin-left: auto; }
 .choices button { max-width: 100%; }
-.ask b { display: block; font-size: 19px; font-weight: 600; }
+.ask b, .notice b { display: block; font-size: 19px; font-weight: 600; }
 .ask button:not(.main), .message button { background: var(--night); }
 .tunnel .ask, .tunnel .message { margin: 10px 0 0 var(--cat-left); }
 /* Slides out from under the tunnel. */
 .tunnel .ask { margin-top: -34px; padding: 52px 14px 18px 24px; border-radius: 0 0 22px 22px; }
+
+/* ---- the page of one service ---- */
+
+.svc { display: flex; align-items: center; gap: 20px; margin: 22px 0 24px; }
+.svc .cat { display: block; width: 92px; }
+.svc > div:not(.acts) { min-width: 0; overflow-wrap: anywhere; }
+.svc h1 { margin: 0; font-size: 42px; font-weight: 600; line-height: 1.05; }
+.svc h1:focus-visible { outline-offset: 6px; border-radius: 4px; }
+.svc .state { margin-top: 6px; font-size: 17px; }
+.svc .acts { flex: none; margin-left: auto; }
+.service :is(.ask, .message, .notice) { margin-left: 0; }
+.notice b { color: var(--amber); }
+
+.split { display: grid; grid-template-columns: minmax(0, 1fr) 190px; gap: 28px; }
+.log {
+  height: max(260px, 100vh - 340px);
+  padding: 18px 20px;
+  overflow-y: auto;
+  border-radius: 16px;
+  background: var(--deep);
+  font: 13px/1.72 "Cascadia Mono", Consolas, monospace;
+}
+.log > div { display: grid; grid-template-columns: 74px minmax(0, 1fr); white-space: pre-wrap; overflow-wrap: anywhere; }
+.log span:first-child { color: #a28fba; }
+.live { display: flex; align-items: center; gap: 14px; min-height: 36px; margin-top: 8px; color: var(--soft); font-size: 15px; }
+dl { margin: 4px 0 0; overflow-wrap: anywhere; }
+dt { color: var(--soft); font-size: 14.5px; }
+dd { margin: 0 0 15px; font-size: 19px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* ---- nothing is known for sure ---- */
+
+.unknown .cols > :not(.acts) { opacity: .5; }
+.unknown .fur { fill: #8d78ad; }
+.unknown .tunnel .line { background: var(--grey-pipe); color: var(--text); }
+.unknown .tunnel .line :is(.id, .state) { color: inherit; }
+.unknown .tunnel .line :focus-visible { outline-color: var(--text); }
+.unknown .piped .tunnel .below::before,
+.unknown .piped .site::before,
+.unknown .piped .site .line::before,
+.unknown .piped .site .line::after { background: var(--grey-pipe); }
 
 /* ---- smaller windows ---- */
 
@@ -220,6 +262,8 @@ h2 span { margin-left: 10px; color: var(--soft); font-size: 15px; font-weight: 4
   :root { --pipe: 14px; --pipe-left: 20px; --cat-left: 48px; --cat: 48px; --name-left: 108px; }
   main { padding: 26px 18px 24px; }
   .cols { grid-template-columns: minmax(0, 1fr) 124px 84px 156px; column-gap: 10px; }
+  .split { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  dl { display: flex; flex-wrap: wrap; column-gap: 28px; }
 }
 
 @media (max-width: 719px) {
@@ -228,4 +272,9 @@ h2 span { margin-left: 10px; color: var(--soft); font-size: 15px; font-weight: 4
   .acts { margin-left: auto; }
   .line { padding-top: 12px; padding-bottom: 12px; }
   .top h1 { font-size: 40px; }
+  .svc { flex-wrap: wrap; gap: 14px 16px; }
+  .svc .cat { width: 72px; }
+  .svc > div:not(.acts) { flex: 1; }
+  .svc h1 { font-size: 34px; }
+  .svc .acts { flex: 1 0 100%; justify-content: flex-start; }
 }

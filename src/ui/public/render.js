@@ -6,6 +6,7 @@ import { cat } from './cats.js';
 const COLORS = ['#ffafd7', '#f49bf0', '#c49bff', '#93b7ff', '#6fdcff', '#6fffdc', '#87ffaf'];
 const FAILED = '#ff8f9f';
 const RETRYING = '#ffcf7a';
+const LOG_LINES_MAX = 2000;
 
 const VERBS = { start: 'Start', stop: 'Stop', restart: 'Restart', build: 'Build', logs: 'Logs' };
 
@@ -57,7 +58,42 @@ function catColor(view, color) {
   return view.label === 'crashed, retrying' ? RETRYING : color;
 }
 
-const isWorking = (state, id) => state.actions.some(a => a.id === id && a.phase === 'working');
+// Whether an action on this service cannot be asked for now. While something
+// that was started from here is still starting, it can be stopped.
+const isOff = (view, action, name) =>
+  !view.offers.includes(name) || (action?.phase === 'working' && view.label !== 'starting');
+
+// A cat that is drawn again only when it changes.
+function makeCat() {
+  const el = make('span', '');
+  let shown = null;
+  return {
+    el,
+    update(color, face) {
+      if (shown === `${color} ${face}`) return;
+      shown = `${color} ${face}`;
+      el.replaceChildren(cat(color, face));
+    },
+  };
+}
+
+// Built again only when they change, so that a selection in them survives.
+function makeNotes() {
+  const el = make('span', 'notes');
+  let shown = null;
+  return {
+    el,
+    update(notes) {
+      const key = JSON.stringify(notes);
+      if (shown === key) return;
+      shown = key;
+      el.replaceChildren(...notes.flatMap(({ text, tone }, i) => [
+        ...(i ? [make('span', 'unseen', ', ')] : []),
+        make('span', tone, text),
+      ]));
+    },
+  };
+}
 
 // Each action has a button of its own, so that a focused one never turns into
 // another. `names` is their order; update() gets the ones to show.
@@ -104,14 +140,14 @@ function makePrompt(handlers) {
 
   return {
     el,
-    show(parent, view, prompt, working) {
+    show(parent, view, prompt, off) {
       const verb = VERBS[prompt.action];
       const isTunnel = view.type === 'tunnel';
       setText(title, `${verb} ${isTunnel ? 'the tunnel' : view.title}?`);
       setText(text, view.confirm[prompt.action]);
       setText(confirm, `${verb} ${isTunnel ? 'tunnel' : view.title}`);
-      if (working && confirm === document.activeElement) cancel.focus();
-      confirm.disabled = working;
+      if (off && confirm === document.activeElement) cancel.focus();
+      confirm.disabled = off;
       if (el.parentNode !== parent) parent.prepend(el);
       // Only when it opens. Cancel is the safe one for a second key press.
       if (prompt !== asked) cancel.focus();
@@ -131,26 +167,33 @@ function makePrompt(handlers) {
 
 // Why an action was refused, and why the latest one did not work. Either can be
 // null. They can be about different actions, so neither hides the other.
-function messagesOf(state, ui, id) {
+function messagesOf(action, ui, id) {
   const refused = ui.refused.has(id) ? { text: ui.refused.get(id), tone: 'bad' } : null;
-  const action = state.actions.find(a => a.id === id);
   const tone = { failed: 'bad', unknown: 'warn' }[action?.phase];
   if (!tone || ui.dismissed.has(action.n)) return [refused, null];
   return [refused, { text: action.message, tone, n: action.n }];
 }
 
-function makeMessage(onDismiss) {
-  const text = make('p', '');
-  let shown = null;
-  const el = make('div', 'message', text, makeButton('', () => onDismiss(shown.n), 'Dismiss'));
+function makeMessages(id, handlers) {
+  const messages = [0, 1].map(() => {
+    let shown = null;
+    const text = make('p', '');
+    const el = make('div', 'message', text, makeButton('', () => handlers.dismiss(id, shown.n), 'Dismiss'));
+    return {
+      el,
+      update(message) {
+        shown = message;
+        el.hidden = !message;
+        if (!message) return;
+        setText(text, message.text);
+        text.className = message.tone;
+      },
+    };
+  });
   return {
-    el,
-    update(message) {
-      shown = message;
-      el.hidden = !message;
-      if (!message) return;
-      setText(text, message.text);
-      text.className = message.tone;
+    els: messages.map(message => message.el),
+    update(action, ui) {
+      messagesOf(action, ui, id).forEach((message, i) => messages[i].update(message));
     },
   };
 }
@@ -167,7 +210,7 @@ function rowActions(view) {
 function makeRow(kind, id, handlers) {
   const name = make('div', 'name');
   const facts = make('span', '');
-  const notes = make('span', 'notes');
+  const notes = makeNotes();
   const logsNote = make('a', '');
   logsNote.href = serviceHash(id);
   const state = make('span', 'state');
@@ -176,8 +219,9 @@ function makeRow(kind, id, handlers) {
     if (action === 'logs') handlers.open(id);
     else handlers.ask(id, action);
   });
-  const line = make('div', 'line', make('div', 'cols',
-    make('div', '', name, make('div', 'id', facts, notes, logsNote)),
+  const face = makeCat();
+  const line = make('div', 'line', face.el, make('div', 'cols',
+    make('div', '', name, make('div', 'id', facts, notes.el, logsNote)),
     state, up, acts.el));
   let pressedAt = '';
   const placeOf = e => `${e.clientX} ${e.clientY}`;
@@ -186,15 +230,13 @@ function makeRow(kind, id, handlers) {
     const selecting = !getSelection().isCollapsed && (e.shiftKey || placeOf(e) !== pressedAt);
     if (!selecting && !e.target.closest('a, button')) handlers.open(id);
   });
-  const messages = [0, 1].map(() => makeMessage(n => handlers.dismiss(id, n)));
-  const below = make('div', 'below', ...messages.map(message => message.el));
+  const messages = makeMessages(id, handlers);
+  const below = make('div', 'below', ...messages.els);
   const el = make('div', `row ${kind}`, line, below);
   el.dataset.id = id;
   el.setAttribute('role', 'group');
 
   let shownName = null;
-  let shownCat = null;
-  let shownNotes = null;
 
   function updateName({ title, url }) {
     if (shownName === `${title} ${url}`) return;
@@ -211,45 +253,26 @@ function makeRow(kind, id, handlers) {
     name.replaceChildren(link);
   }
 
-  function updateNotes(all) {
-    const plain = all.filter(note => !note.logs);
-    const key = JSON.stringify(plain);
-    if (shownNotes !== key) {
-      shownNotes = key;
-      notes.replaceChildren(...plain.flatMap(({ text, tone }, i) => [
-        ...(i ? [make('span', 'unseen', ', ')] : []),
-        make('span', tone, text),
-      ]));
-    }
-    const withLogs = all.find(note => note.logs);
-    logsNote.hidden = !withLogs;
-    setText(logsNote, withLogs?.text ?? '');
-    logsNote.className = withLogs?.tone ?? '';
-  }
-
-  function updateCat(color, face) {
-    if (shownCat === `${color} ${face}`) return;
-    shownCat = `${color} ${face}`;
-    line.querySelector('.cat')?.remove();
-    line.prepend(cat(color, face));
-  }
-
   return {
     el,
     below,
-    update(view, { working, messages: shown, color }) {
+    update(view, { action, color }, ui) {
       const hadFocus = el.contains(document.activeElement);
       updateName(view);
       setText(facts, [view.title !== view.id && view.id, view.port && `port ${view.port}`].filter(Boolean).join(', '));
-      updateNotes(view.notes);
-      if (color) updateCat(catColor(view, color), view.face);
+      notes.update(view.notes.filter(note => !note.logs));
+      const withLogs = view.notes.find(note => note.logs);
+      logsNote.hidden = !withLogs;
+      setText(logsNote, withLogs?.text ?? '');
+      logsNote.className = withLogs?.tone ?? '';
+      if (color) face.update(catColor(view, color), view.face);
       setText(state, view.label);
       state.className = `state ${view.tone}`;
       state.title = view.tooltip;
       setText(up, view.upSince ? `up ${fmtUptime(view.upSince)}` : '');
 
-      messages.forEach((message, i) => message.update(shown[i]));
-      acts.update(rowActions(view), action => action !== 'logs' && (working || !view.offers.includes(action)));
+      messages.update(action, ui);
+      acts.update(rowActions(view), name => name !== 'logs' && isOff(view, action, name));
       if (lostFocus(hadFocus, el)) acts.focus('logs');
     },
     focus: acts.focus,
@@ -264,7 +287,7 @@ function makeRows(kind, handlers, ...heading) {
   return {
     el,
     get: id => rows.get(id),
-    update(views, details) {
+    update(views, details, ui) {
       const ids = new Set(views.map(view => view.id));
       for (const [id, row] of rows) {
         if (ids.has(id)) continue;
@@ -280,7 +303,7 @@ function makeRows(kind, handlers, ...heading) {
       });
       // Moving a row takes the focus out of it.
       if (hadFocus && document.activeElement !== active) active.focus({ preventScroll: true });
-      views.forEach((view, i) => rows.get(view.id).update(view, details(view, i)));
+      views.forEach((view, i) => rows.get(view.id).update(view, details(view, i), ui));
       el.hidden = !views.length;
     },
   };
@@ -313,74 +336,282 @@ function makeSitter() {
   };
 }
 
+// The services by their place on the page. A second tunnel is among the others.
+function groupsOf(services) {
+  const tunnel = services.find(view => view.type === 'tunnel');
+  const rest = services.filter(view => view !== tunnel);
+  return {
+    tunnel,
+    sites: rest.filter(view => view.type === 'web'),
+    bots: rest.filter(view => view.type === 'bot'),
+    others: rest.filter(view => !['web', 'bot'].includes(view.type)),
+  };
+}
+
+// By its place on the main page. The tunnel has the first one too.
+export function colorOf(services, id) {
+  const { sites, bots, others } = groupsOf(services);
+  return colorAt(Math.max(0, [...sites, ...bots, ...others].findIndex(view => view.id === id)));
+}
+
 function makeMain(handlers) {
   const headline = make('h1', '');
   const summaryText = make('p', '');
+  const tryAgain = makeButton('main', () => handlers.tryAgain(), 'Try again');
   const sitter = makeSitter();
-  const top = make('div', 'top', make('div', '', headline, summaryText), sitter.el);
+  const top = make('div', 'top', make('div', '', headline, summaryText, tryAgain), sitter.el);
   const tunnels = makeRows('tunnel', handlers);
   const sites = makeRows('site', handlers);
   const bots = makeRows('bot', handlers, make('h2', '', 'Bots', make('span', '', 'These don’t use the tunnel')));
   const others = makeRows('other', handlers, make('h2', '', 'Other'));
   const network = make('div', '', tunnels.el, sites.el);
+  const el = make('div', '', top, network, bots.el, others.el);
   const prompt = makePrompt(handlers);
   const lists = [tunnels, sites, bots, others];
 
   const rowOf = id => lists.map(list => list.get(id)).find(Boolean);
 
   function update(state, ui) {
-    const { summary, services } = state;
-    const tunnel = services.find(view => view.type === 'tunnel');
-    const rest = services.filter(view => view !== tunnel);
-    const siteViews = rest.filter(view => view.type === 'web');
-    const botViews = rest.filter(view => view.type === 'bot');
-    const otherViews = rest.filter(view => !['web', 'bot'].includes(view.type));
+    const { problem, prompt: asking } = ui;
+    const { services } = state;
+    const groups = groupsOf(services);
+    const { tunnel } = groups;
 
-    top.className = `top ${summary.tone}`;
-    setText(headline, `${summary.healthy} of ${summary.total} healthy`);
-    setText(summaryText, summary.text);
-    sitter.update(summary.tone);
+    const { healthy, total, tone, text } = problem ? { tone: 'warn', text: problem.text } : state.summary;
+    el.className = problem ? 'unknown' : '';
+    top.className = `top ${tone}`;
+    setText(headline, problem ? 'status unknown' : `${healthy} of ${total} healthy`);
+    setText(summaryText, text);
+    tryAgain.hidden = !problem?.retry;
+    sitter.update(tone);
 
     // Before the rows, because it can give the focus back to one of them.
-    const asking = ui.prompt;
     if (!asking) prompt.hide(id => rowOf(id)?.focus(ui.returnTo));
 
-    const details = first => (view, i) => ({
-      working: isWorking(state, view.id),
-      messages: messagesOf(state, ui, view.id),
-      color: colorAt(first + i),
-    });
-    tunnels.update(tunnel ? [tunnel] : [], view => ({ ...details(0)(view, 0), color: null }));
-    sites.update(siteViews, details(0));
-    bots.update(botViews, details(siteViews.length));
-    others.update(otherViews, details(siteViews.length + botViews.length));
+    const actionOf = id => state.actions.find(action => action.id === id);
+    const details = view => ({ action: actionOf(view.id), color: view === tunnel ? null : colorOf(services, view.id) });
+    tunnels.update(tunnel ? [tunnel] : [], details, ui);
+    sites.update(groups.sites, details, ui);
+    bots.update(groups.bots, details, ui);
+    others.update(groups.others, details, ui);
 
-    network.classList.toggle('piped', !!tunnel && siteViews.length > 0);
-    siteViews.forEach((view, i) => {
-      const { el } = sites.get(view.id);
-      el.classList.toggle('cut', view.label === 'failed');
-      el.classList.toggle('dimmed', !!tunnel && asking?.id === tunnel.id);
-      el.style.setProperty('--c', colorAt(i));
-      el.style.setProperty('--d', colorAt(i + 1));
+    network.classList.toggle('piped', !!tunnel && groups.sites.length > 0);
+    groups.sites.forEach((view, i) => {
+      const { el: row } = sites.get(view.id);
+      row.classList.toggle('cut', view.label === 'failed');
+      row.classList.toggle('dimmed', !!tunnel && asking?.id === tunnel.id);
+      row.style.setProperty('--c', colorAt(i));
+      row.style.setProperty('--d', colorAt(i + 1));
     });
 
     if (asking) {
       const view = services.find(({ id }) => id === asking.id);
-      prompt.show(rowOf(asking.id).below, view, asking, isWorking(state, asking.id));
+      prompt.show(rowOf(asking.id).below, view, asking, isOff(view, actionOf(asking.id), asking.action));
     }
   }
 
-  return { el: make('div', '', top, network, bots.el, others.el), update };
+  return { el, update, focusRow: id => rowOf(id)?.focus('logs') };
 }
 
-let main = null;
+// ---- service page -----------------------------------------------------
 
-// `state` is the server's latest. `ui` belongs to this window: `prompt`
+// A log line from the daemon starts with its time.
+function splitLine(line) {
+  const iso = /^\[(\d{4}-\d\d-\d\dT[\d:.]+Z)\] /.exec(line)?.[1];
+  const time = new Date(iso);
+  if (Number.isNaN(time.getTime())) return ['', line];
+  return [time.toTimeString().slice(0, 8), line.slice(iso.length + 3)];
+}
+
+function makeLog() {
+  const area = make('div', 'log');
+  area.tabIndex = 0; // so that the keyboard can scroll it
+  area.setAttribute('role', 'region');
+  area.setAttribute('aria-label', 'Logs');
+  const status = make('span', '');
+  const jump = makeButton('', () => {
+    following = true;
+    toEnd();
+    showStatus();
+  }, 'Jump to latest');
+  let waiting = []; // the lines for the next frame
+  let startOver = false;
+  let scheduled = false;
+  let following = true;
+  let stale = false;
+
+  const toEnd = () => { area.scrollTop = area.scrollHeight; };
+  const focus = () => area.focus({ preventScroll: true });
+
+  function showStatus() {
+    setText(status, stale ? 'Not up to date.' : following ? 'Following live. Scroll up to pause.' : 'Paused.');
+    if (following && jump === document.activeElement) focus();
+    jump.hidden = following;
+  }
+
+  area.addEventListener('scroll', () => {
+    following = area.scrollHeight - area.scrollTop - area.clientHeight < 2;
+    showStatus();
+  });
+  new ResizeObserver(() => { if (following) toEnd(); }).observe(area);
+
+  // A busy log can have many lines per frame. They are added together.
+  function schedule() {
+    if (waiting.length > LOG_LINES_MAX) waiting.shift();
+    if (scheduled) return;
+    scheduled = true;
+    requestAnimationFrame(draw);
+  }
+
+  function draw() {
+    scheduled = false;
+    if (startOver) {
+      area.replaceChildren();
+      following = true;
+      showStatus();
+    }
+    startOver = false;
+    area.append(...waiting.map(line => {
+      const [time, text] = splitLine(line);
+      return make('div', '', make('span', '', time), make('span', '', text));
+    }));
+    waiting = [];
+    while (area.childElementCount > LOG_LINES_MAX) area.firstChild.remove();
+    if (following) toEnd();
+  }
+
+  return {
+    area,
+    live: make('div', 'live', status, jump),
+    focus,
+    add(line) {
+      waiting.push(line);
+      schedule();
+    },
+    reset(lines) {
+      waiting = [...lines];
+      startOver = true;
+      schedule();
+    },
+    update(isStale) {
+      stale = isStale;
+      showStatus();
+    },
+  };
+}
+
+// Only the facts that there are.
+function makeFacts() {
+  const el = make('dl', '');
+  const values = new Map(); // name -> { row, value }
+  return {
+    el,
+    update(facts) {
+      for (const [name, text] of Object.entries(facts)) {
+        if (!values.has(name)) {
+          const value = make('dd', '');
+          const row = make('div', '', make('dt', '', name), value);
+          values.set(name, { row, value });
+          el.append(row);
+        }
+        const { row, value } = values.get(name);
+        row.hidden = text === null;
+        setText(value, `${text}`);
+      }
+    },
+  };
+}
+
+function makeService(id, handlers) {
+  const back = make('a', '', 'Back to all services');
+  back.href = '#';
+  const title = make('h1', '');
+  title.tabIndex = -1; // gets the focus when the page opens
+  const state = make('p', 'state');
+  const notes = makeNotes();
+  const face = makeCat();
+  const acts = makeActs(['build', 'start', 'restart', 'stop'], name => handlers.ask(id, name));
+  const problemText = make('span', '');
+  const tryAgain = makeButton('main', () => handlers.tryAgain(), 'Try again');
+  const notice = make('div', 'notice', make('p', '', make('b', '', 'status unknown'), problemText), tryAgain);
+  const messages = makeMessages(id, handlers);
+  const below = make('div', 'below', notice, ...messages.els);
+  const log = makeLog();
+  const facts = makeFacts();
+  const el = make('div', '',
+    back,
+    make('div', 'svc', face.el, make('div', '', title, state, make('p', 'id', notes.el)), acts.el),
+    below,
+    make('div', 'split', make('div', '', log.area, log.live), facts.el));
+  const prompt = makePrompt(handlers);
+  const focus = name => (name === 'logs' ? log.focus() : acts.focus(name));
+
+  function update(view, ui) {
+    const { problem, prompt: asking } = ui;
+    const hadFocus = el.contains(document.activeElement);
+    el.className = problem ? 'service unknown' : 'service';
+    setText(title, view.title);
+    setText(state, view.label);
+    state.className = `state ${view.tone}`;
+    state.title = view.tooltip;
+    notes.update(view.notes);
+    face.update(catColor(view, view.color), view.face);
+    notice.hidden = !problem;
+    setText(problemText, problem?.text ?? '');
+    tryAgain.hidden = !problem?.retry;
+    messages.update(view.action, ui);
+    log.update(!!problem);
+    facts.update({
+      'Up for': view.upSince && fmtUptime(view.upSince),
+      Port: view.port,
+      'Process id': view.pid,
+      'Automatic restarts': view.restarts,
+      'Last crash exit code': view.lastExit,
+      'Name in commands': id,
+    });
+
+    const toggle = view.offers.includes('start') ? ['start'] : ['restart', 'stop'];
+    acts.update(view.hasBuild ? ['build', ...toggle] : toggle, name => isOff(view, view.action, name));
+    if (asking) prompt.show(below, view, asking, isOff(view, view.action, asking.action));
+    else prompt.hide(() => focus(ui.returnTo));
+    if (lostFocus(hadFocus, el)) log.focus();
+  }
+
+  return { id, el, log, update, focusTitle: () => title.focus() };
+}
+
+// ---- what app.js uses -------------------------------------------------
+
+let main = null;
+let service = null;
+
+// `state` is what is shown of the server's latest. `ui` belongs to this window:
+// `problem` ({ text, retry } while the status is unknown, else null), `prompt`
 // ({ id, action } or null, its action possible in this state), `returnTo` (the
 // button that gets the focus when the prompt closes), `dismissed` (a Set of
 // action numbers) and `refused` (a Map of id -> reason).
 export function renderMain(root, state, ui, handlers) {
   main ??= makeMain(handlers);
+  service = null;
   if (root.firstChild !== main.el) root.replaceChildren(main.el);
   main.update(state, ui);
+}
+
+// `view` is the service's view, with its `color` and its latest `action`.
+export function renderService(root, view, ui, handlers) {
+  if (service?.id !== view.id) {
+    service = makeService(view.id, handlers);
+    root.replaceChildren(service.el);
+  }
+  service.update(view, ui);
+}
+
+// For the log of the service page that is shown.
+export const resetLog = lines => service?.log.reset(lines);
+export const addLogLine = line => service?.log.add(line);
+
+// After a change of page. `from` is the service whose page was left, or null.
+export function focusPage(from) {
+  if (service) service.focusTitle();
+  else main.focusRow(from);
 }
